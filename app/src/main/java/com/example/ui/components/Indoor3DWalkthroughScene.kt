@@ -107,35 +107,236 @@ import com.example.ui.theme.TacticalGold
 import com.example.ui.theme.TacticalObsidian
 import com.example.ui.theme.TacticalTextPrimary
 import com.example.ui.theme.TacticalTextSecondary
+import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
-private fun resolveRealWalkVideo(
+private data class WalkVideoSegment(
+    val assetName: String,
+    val startMs: Int = 0,
+    val endMs: Int = -1
+)
+
+private fun resolveExactWalkVideoSegment(
     step: NavigationStep,
     activeHall: CampusHall
-): String = when {
-    step.stage == StepStage.EXTERIOR -> when (activeHall.buildingId) {
-        9, 10, 11 -> "walk_bldg10_ext.mp4"
-        12 -> "walk_bldg12_ground.mp4"
-        else -> "walk_west_spine.mp4"
+): WalkVideoSegment {
+    val num = activeHall.rawNumber.uppercase()
+    val bId = activeHall.buildingId
+    val floor = activeHall.floorNumber
+
+    // 1. Exterior approach — shows the EXACT building's real exterior facade & number!
+    if (step.stage == StepStage.EXTERIOR) {
+        return when (bId) {
+            3 -> WalkVideoSegment("ext_west_3_6.mp4", 68_000, 82_000)
+            4 -> WalkVideoSegment("ext_west_3_6.mp4", 46_000, 60_000)
+            5 -> WalkVideoSegment("ext_west_3_6.mp4", 20_000, 34_000)
+            6 -> WalkVideoSegment("ext_west_3_6.mp4", 0, 14_000)
+            7 -> WalkVideoSegment("ext_east_7_8.mp4", 32_000, 44_000)
+            8 -> WalkVideoSegment("ext_east_7_8.mp4", 0, 22_000)
+            9, 10 -> WalkVideoSegment("bldg10_ground.mp4", 0, 18_000)
+            11 -> WalkVideoSegment("bldg11_ground.mp4", 0, 18_000)
+            12 -> WalkVideoSegment("bldg12_ground.mp4", 0, 14_000)
+            else -> WalkVideoSegment("ext_central.mp4", 0, 17_000)
+        }
     }
-    step.stage == StepStage.VERTICAL -> "walk_stairs_bldg10.mp4"
-    step.landmarkIconType == "BRIDGE" -> when {
-        activeHall.buildingId in 6..7 || activeHall.rawNumber.equals("C2", ignoreCase = true) ->
-            "walk_c2_bldg06.mp4"
-        activeHall.buildingId in 8..9 -> "walk_bldg09_upper.mp4"
-        else -> "walk_bldg07_08_upper.mp4"
+
+    // 2. Vertical stairs — matches that building's stairs (or neutral steps without wrong building number)
+    if (step.stage == StepStage.VERTICAL) {
+        return when (bId) {
+            3 -> WalkVideoSegment("bldg03_upper.mp4", 0, 15_000)
+            10 -> WalkVideoSegment("bldg10_upper.mp4", 0, 22_000)
+            else -> WalkVideoSegment("bldg03_upper.mp4", 0, 5_000) // Pure concrete stairs, no wrong number
+        }
     }
-    else -> when (activeHall.buildingId) {
-        3 -> if (activeHall.floorNumber == 0) "walk_bldg03_ground.mp4" else "walk_bldg09_upper.mp4"
-        4 -> if (activeHall.floorNumber == 0) "walk_bldg04_ground.mp4" else "walk_bldg09_upper.mp4"
-        5 -> if (activeHall.floorNumber == 0) "walk_bldg05_ground.mp4" else "walk_c2_bldg06.mp4"
-        6 -> "walk_c2_bldg06.mp4"
-        7 -> "walk_bldg07_08_upper.mp4"
-        8 -> "walk_bldg08_upper.mp4"
-        9 -> "walk_bldg09_upper.mp4"
-        10 -> if (activeHall.floorNumber == 2) "walk_stairs_bldg10.mp4" else "walk_bldg10_ext.mp4"
-        12 -> if (activeHall.floorNumber == 0) "walk_bldg12_ground.mp4" else "walk_bldg09_upper.mp4"
-        else -> if (activeHall.floorNumber == 2) "walk_bldg09_upper.mp4" else "walk_west_spine.mp4"
+
+    // 3. Skybridges — matches the exact connecting bridge
+    if (step.landmarkIconType == "BRIDGE") {
+        return when {
+            num == "C2" || bId == 6 -> WalkVideoSegment("bldg06_upper.mp4", 53_000, 69_000)
+            bId == 4 -> WalkVideoSegment("bldg04_upper.mp4", 0, 18_000)
+            bId == 5 -> WalkVideoSegment("bldg05_upper.mp4", 0, 16_000)
+            bId == 7 || bId == 8 -> WalkVideoSegment("ext_east_7_8.mp4", 22_000, 35_000)
+            bId == 9 -> WalkVideoSegment("bldg09_upper.mp4", 0, 14_000)
+            else -> WalkVideoSegment("ext_central.mp4", 0, 17_000)
+        }
+    }
+
+    // 4. Indoor Corridor & Exact Room Arrival — sliced per room number!
+    return when (bId) {
+        3 -> if (floor == 0) {
+            when (num) {
+                "304" -> WalkVideoSegment("bldg03_ground.mp4", 8_000, 22_000)
+                "302" -> WalkVideoSegment("bldg03_ground.mp4", 22_000, 36_000)
+                else -> WalkVideoSegment("bldg03_ground.mp4", 0, 16_000)
+            }
+        } else {
+            when (num) {
+                "326" -> WalkVideoSegment("bldg03_upper.mp4", 14_000, 20_000)
+                "325" -> WalkVideoSegment("bldg03_upper.mp4", 21_000, 26_000)
+                "324" -> WalkVideoSegment("bldg03_upper.mp4", 25_000, 30_000)
+                "330", "331" -> WalkVideoSegment("bldg03_upper.mp4", 29_000, 35_000)
+                "327", "328", "329" -> WalkVideoSegment("bldg03_upper.mp4", 35_000, 40_000)
+                "323" -> WalkVideoSegment("bldg03_upper.mp4", 39_000, 43_000)
+                "322" -> WalkVideoSegment("bldg03_upper.mp4", 42_000, 47_000)
+                "321" -> WalkVideoSegment("bldg03_upper.mp4", 49_000, 55_000)
+                else -> WalkVideoSegment("bldg03_upper.mp4", 15_000, 46_000)
+            }
+        }
+
+        4 -> if (floor == 0) {
+            when (num) {
+                "402" -> WalkVideoSegment("bldg04_ground.mp4", 0, 11_000)
+                "404" -> WalkVideoSegment("bldg04_ground.mp4", 10_000, 20_000)
+                "405" -> WalkVideoSegment("bldg04_ground.mp4", 19_000, 29_000)
+                "403" -> WalkVideoSegment("bldg04_ground.mp4", 28_000, 36_000)
+                "401" -> WalkVideoSegment("bldg04_ground.mp4", 35_000, 44_000)
+                else -> WalkVideoSegment("bldg04_ground.mp4", 0, 44_000)
+            }
+        } else {
+            when (num) {
+                "426" -> WalkVideoSegment("bldg04_upper.mp4", 19_000, 25_000)
+                "425" -> WalkVideoSegment("bldg04_upper.mp4", 26_000, 31_000)
+                "424" -> WalkVideoSegment("bldg04_upper.mp4", 30_000, 35_000)
+                "429", "430", "431" -> WalkVideoSegment("bldg04_upper.mp4", 34_000, 40_000)
+                "428" -> WalkVideoSegment("bldg04_upper.mp4", 39_000, 44_000)
+                "427" -> WalkVideoSegment("bldg04_upper.mp4", 44_000, 50_000)
+                "423" -> WalkVideoSegment("bldg04_upper.mp4", 51_000, 56_000)
+                "422" -> WalkVideoSegment("bldg04_upper.mp4", 54_000, 59_000)
+                "421" -> WalkVideoSegment("bldg04_upper.mp4", 60_000, 65_000)
+                else -> WalkVideoSegment("bldg04_upper.mp4", 19_000, 64_000)
+            }
+        }
+
+        5 -> if (floor == 0) {
+            when (num) {
+                "502" -> WalkVideoSegment("bldg05_ground.mp4", 0, 11_000)
+                "504" -> WalkVideoSegment("bldg05_ground.mp4", 10_000, 20_000)
+                "503" -> WalkVideoSegment("bldg05_ground.mp4", 20_000, 30_000)
+                "501", "505" -> WalkVideoSegment("bldg05_ground.mp4", 29_000, 39_000)
+                else -> WalkVideoSegment("bldg05_ground.mp4", 0, 39_000)
+            }
+        } else {
+            when (num) {
+                "529" -> WalkVideoSegment("bldg05_upper.mp4", 17_000, 23_000)
+                "528" -> WalkVideoSegment("bldg05_upper.mp4", 23_000, 28_000)
+                "527" -> WalkVideoSegment("bldg05_upper.mp4", 27_000, 31_000)
+                "531", "532" -> WalkVideoSegment("bldg05_upper.mp4", 33_000, 39_000)
+                "530" -> WalkVideoSegment("bldg05_upper.mp4", 38_000, 43_000)
+                "526" -> WalkVideoSegment("bldg05_upper.mp4", 44_000, 48_000)
+                "525" -> WalkVideoSegment("bldg05_upper.mp4", 47_000, 51_000)
+                "524" -> WalkVideoSegment("bldg05_upper.mp4", 54_000, 58_000)
+                "523" -> WalkVideoSegment("bldg05_upper.mp4", 57_000, 61_000)
+                "522" -> WalkVideoSegment("bldg05_upper.mp4", 63_000, 67_000)
+                "521" -> WalkVideoSegment("bldg05_upper.mp4", 66_000, 70_000)
+                else -> WalkVideoSegment("bldg05_upper.mp4", 17_000, 69_000)
+            }
+        }
+
+        6 -> if (floor == 0) {
+            when (num) {
+                "605" -> WalkVideoSegment("bldg06_ground.mp4", 10_000, 20_000)
+                "603" -> WalkVideoSegment("bldg06_ground.mp4", 21_000, 29_000)
+                "604" -> WalkVideoSegment("bldg06_ground.mp4", 28_000, 34_000)
+                "601" -> WalkVideoSegment("bldg06_ground.mp4", 33_000, 39_000)
+                "602" -> WalkVideoSegment("bldg06_ground.mp4", 38_000, 45_000)
+                else -> WalkVideoSegment("bldg06_ground.mp4", 8_000, 45_000)
+            }
+        } else {
+            when (num) {
+                "C2" -> WalkVideoSegment("bldg06_upper.mp4", 53_000, 69_000)
+                "626" -> WalkVideoSegment("bldg06_upper.mp4", 2_000, 7_000)
+                "625" -> WalkVideoSegment("bldg06_upper.mp4", 6_000, 10_000)
+                "624" -> WalkVideoSegment("bldg06_upper.mp4", 11_000, 16_000)
+                "623" -> WalkVideoSegment("bldg06_upper.mp4", 15_000, 19_000)
+                "622" -> WalkVideoSegment("bldg06_upper.mp4", 22_000, 27_000)
+                "621" -> WalkVideoSegment("bldg06_upper.mp4", 26_000, 31_000)
+                "630" -> WalkVideoSegment("bldg06_upper.mp4", 31_000, 35_000)
+                "629" -> WalkVideoSegment("bldg06_upper.mp4", 33_000, 37_000)
+                "628" -> WalkVideoSegment("bldg06_upper.mp4", 35_000, 40_000)
+                "627" -> WalkVideoSegment("bldg06_upper.mp4", 39_000, 44_000)
+                "631" -> WalkVideoSegment("bldg06_upper.mp4", 48_000, 54_000)
+                else -> WalkVideoSegment("bldg06_upper.mp4", 0, 52_000)
+            }
+        }
+
+        7 -> if (floor == 0) {
+            WalkVideoSegment("bldg07_ground.mp4", 0, 11_500)
+        } else {
+            when (num) {
+                "726" -> WalkVideoSegment("bldg07_upper.mp4", 0, 6_000)
+                "725" -> WalkVideoSegment("bldg07_upper.mp4", 5_000, 10_000)
+                "724" -> WalkVideoSegment("bldg07_upper.mp4", 14_000, 20_000)
+                "723" -> WalkVideoSegment("bldg07_upper.mp4", 19_000, 24_000)
+                "722" -> WalkVideoSegment("bldg07_upper.mp4", 28_000, 34_000)
+                "721" -> WalkVideoSegment("bldg07_upper.mp4", 33_000, 38_000)
+                "727" -> WalkVideoSegment("bldg07_upper.mp4", 48_000, 54_000)
+                "728" -> WalkVideoSegment("bldg07_upper.mp4", 55_000, 61_000)
+                "729" -> WalkVideoSegment("bldg07_upper.mp4", 60_000, 65_000)
+                "730" -> WalkVideoSegment("bldg07_upper.mp4", 63_000, 69_000)
+                else -> WalkVideoSegment("bldg07_upper.mp4", 0, 69_000)
+            }
+        }
+
+        8 -> if (floor == 0) {
+            when (num) {
+                "803" -> WalkVideoSegment("bldg08_ground.mp4", 6_000, 13_000)
+                "802" -> WalkVideoSegment("bldg08_ground.mp4", 13_000, 17_000)
+                "801", "804", "805" -> WalkVideoSegment("bldg08_ground.mp4", 16_000, 20_500)
+                else -> WalkVideoSegment("bldg08_ground.mp4", 0, 20_500)
+            }
+        } else {
+            when (num) {
+                "829" -> WalkVideoSegment("bldg08_upper.mp4", 0, 6_000)
+                "828" -> WalkVideoSegment("bldg08_upper.mp4", 6_000, 11_000)
+                "827" -> WalkVideoSegment("bldg08_upper.mp4", 10_000, 15_000)
+                "830" -> WalkVideoSegment("bldg08_upper.mp4", 20_000, 27_000)
+                "831" -> WalkVideoSegment("bldg08_upper.mp4", 29_000, 35_000)
+                "832" -> WalkVideoSegment("bldg08_upper.mp4", 35_000, 41_000)
+                "826" -> WalkVideoSegment("bldg08_upper.mp4", 40_000, 45_000)
+                "825" -> WalkVideoSegment("bldg08_upper.mp4", 44_000, 49_000)
+                "824" -> WalkVideoSegment("bldg08_upper.mp4", 53_000, 59_000)
+                "823" -> WalkVideoSegment("bldg08_upper.mp4", 59_000, 65_000)
+                "822" -> WalkVideoSegment("bldg08_upper.mp4", 68_000, 73_000)
+                "821" -> WalkVideoSegment("bldg08_upper.mp4", 72_000, 77_000)
+                else -> WalkVideoSegment("bldg08_upper.mp4", 0, 77_000)
+            }
+        }
+
+        9 -> WalkVideoSegment("bldg09_upper.mp4", 0, 49_000)
+
+        10 -> if (floor == 0) {
+            when {
+                activeHall.officialName.contains("العيادة") -> WalkVideoSegment("bldg10_ground.mp4", 20_000, 37_000)
+                else -> WalkVideoSegment("bldg10_ground.mp4", 6_000, 22_000)
+            }
+        } else {
+            when (num) {
+                "1026" -> WalkVideoSegment("bldg10_upper.mp4", 24_000, 31_000)
+                "1025" -> WalkVideoSegment("bldg10_upper.mp4", 31_000, 37_000)
+                "1024" -> WalkVideoSegment("bldg10_upper.mp4", 36_000, 40_000)
+                "1023" -> WalkVideoSegment("bldg10_upper.mp4", 39_000, 43_000)
+                "1022" -> WalkVideoSegment("bldg10_upper.mp4", 41_000, 45_000)
+                "1021" -> WalkVideoSegment("bldg10_upper.mp4", 43_000, 47_000)
+                "1027" -> WalkVideoSegment("bldg10_upper.mp4", 51_000, 56_000)
+                "1028" -> WalkVideoSegment("bldg10_upper.mp4", 55_000, 60_000)
+                "1029" -> WalkVideoSegment("bldg10_upper.mp4", 63_000, 69_000)
+                else -> WalkVideoSegment("bldg10_upper.mp4", 22_000, 75_000)
+            }
+        }
+
+        11 -> when (num) {
+            "1102" -> WalkVideoSegment("bldg11_ground.mp4", 28_000, 37_000)
+            "1101" -> WalkVideoSegment("bldg11_ground.mp4", 36_000, 43_000)
+            "1103" -> WalkVideoSegment("bldg11_ground.mp4", 42_000, 49_000)
+            "1104" -> WalkVideoSegment("bldg11_ground.mp4", 48_000, 54_000)
+            "1105" -> WalkVideoSegment("bldg11_ground.mp4", 53_000, 60_000)
+            else -> WalkVideoSegment("bldg11_ground.mp4", 18_000, 60_000)
+        }
+
+        12 -> WalkVideoSegment("bldg12_ground.mp4", 12_000, 33_000)
+
+        // Buildings 01, 02, Cafeteria, Library: neutral central courtyard (never shows wrong building number)
+        else -> WalkVideoSegment("ext_central.mp4", 0, 17_000)
     }
 }
 
@@ -169,7 +370,7 @@ fun Indoor3DWalkthroughScene(
     val currentStep = activeHall.steps.getOrElse(currentStepIndex) { activeHall.steps.first() }
     val buildingColor = buildings.find { it.id == activeHall.buildingId }?.tacticalColor ?: NeonCyan
     val wingInfo = remember(activeHall) { CampusRepository.getWingRenderInfo(activeHall) }
-    val walkVideoAsset = remember(currentStep, activeHall) { resolveRealWalkVideo(currentStep, activeHall) }
+    val walkVideoSegment = remember(currentStep, activeHall) { resolveExactWalkVideoSegment(currentStep, activeHall) }
 
     var hasCameraPermission by remember {
         mutableStateOf(
@@ -229,7 +430,7 @@ fun Indoor3DWalkthroughScene(
             LiveCameraArPreview(modifier = Modifier.fillMaxSize())
         } else {
             RealCampusWalkVideoPlayer(
-                assetFileName = walkVideoAsset,
+                segment = walkVideoSegment,
                 isActiveWalk = isContinuousWalkActive,
                 modifier = Modifier.fillMaxSize()
             )
@@ -354,7 +555,7 @@ fun Indoor3DWalkthroughScene(
                     .clickable { onToggleArCameraMode() }
             ) {
                 RealCampusWalkVideoPlayer(
-                    assetFileName = walkVideoAsset,
+                    segment = walkVideoSegment,
                     isActiveWalk = isContinuousWalkActive,
                     modifier = Modifier.fillMaxSize()
                 )
@@ -661,7 +862,7 @@ private fun DrawScope.drawGlowingArPathCarpet(
 
 @Composable
 private fun RealCampusWalkVideoPlayer(
-    assetFileName: String,
+    segment: WalkVideoSegment,
     isActiveWalk: Boolean,
     modifier: Modifier = Modifier
 ) {
@@ -672,8 +873,10 @@ private fun RealCampusWalkVideoPlayer(
             var surface: Surface? = null
             var textureView: TextureView? = null
             var loadedClip: String? = null
-            var clipVideoWidth: Int = 320
-            var clipVideoHeight: Int = 568
+            var currentSegment: WalkVideoSegment = segment
+            var isPrepared: Boolean = false
+            var clipVideoWidth: Int = 256
+            var clipVideoHeight: Int = 456
 
             fun applyCenterCrop(viewWidth: Int, viewHeight: Int) {
                 val tv = textureView ?: return
@@ -695,20 +898,28 @@ private fun RealCampusWalkVideoPlayer(
                 tv.setTransform(matrix)
             }
 
-            fun loadClip(clipName: String, activeWalk: Boolean) {
+            fun loadSegment(seg: WalkVideoSegment, activeWalk: Boolean) {
+                currentSegment = seg
                 val surf = surface ?: return
-                if (loadedClip == clipName && mediaPlayer != null) {
+                if (loadedClip == seg.assetName && mediaPlayer != null) {
+                    if (isPrepared) {
+                        try {
+                            mediaPlayer?.seekTo(seg.startMs.coerceAtLeast(0))
+                        } catch (_: Exception) {
+                        }
+                    }
                     updateSpeed(activeWalk)
                     return
                 }
-                loadedClip = clipName
+                loadedClip = seg.assetName
+                isPrepared = false
                 try {
                     mediaPlayer?.release()
                 } catch (_: Exception) {
                 }
                 mediaPlayer = null
                 try {
-                    val afd = context.assets.openFd("walk_videos/$clipName")
+                    val afd = context.assets.openFd("walk_videos/${seg.assetName}")
                     val mp = MediaPlayer().apply {
                         setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
                         afd.close()
@@ -723,8 +934,12 @@ private fun RealCampusWalkVideoPlayer(
                             }
                         }
                         setOnPreparedListener { player ->
+                            isPrepared = true
                             try {
-                                player.playbackParams = player.playbackParams.setSpeed(if (activeWalk) 1.15f else 0.78f)
+                                if (currentSegment.startMs > 0) {
+                                    player.seekTo(currentSegment.startMs)
+                                }
+                                player.playbackParams = player.playbackParams.setSpeed(if (activeWalk) 1.15f else 0.85f)
                             } catch (_: Exception) {
                             }
                             player.start()
@@ -739,14 +954,27 @@ private fun RealCampusWalkVideoPlayer(
             fun updateSpeed(activeWalk: Boolean) {
                 val mp = mediaPlayer ?: return
                 try {
-                    if (mp.isPlaying) {
-                        mp.playbackParams = mp.playbackParams.setSpeed(if (activeWalk) 1.15f else 0.78f)
+                    if (isPrepared && mp.isPlaying) {
+                        mp.playbackParams = mp.playbackParams.setSpeed(if (activeWalk) 1.15f else 0.85f)
+                    }
+                } catch (_: Exception) {
+                }
+            }
+
+            fun checkSegmentLoop() {
+                val mp = mediaPlayer ?: return
+                val seg = currentSegment
+                if (!isPrepared || seg.endMs <= seg.startMs) return
+                try {
+                    if (mp.isPlaying && mp.currentPosition >= seg.endMs) {
+                        mp.seekTo(seg.startMs.coerceAtLeast(0))
                     }
                 } catch (_: Exception) {
                 }
             }
 
             fun releaseAll() {
+                isPrepared = false
                 try {
                     mediaPlayer?.release()
                 } catch (_: Exception) {
@@ -762,8 +990,12 @@ private fun RealCampusWalkVideoPlayer(
         }
     }
 
-    LaunchedEffect(assetFileName, isActiveWalk) {
-        playerHolder.loadClip(assetFileName, isActiveWalk)
+    LaunchedEffect(segment, isActiveWalk) {
+        playerHolder.loadSegment(segment, isActiveWalk)
+        while (true) {
+            delay(180L)
+            playerHolder.checkSegmentLoop()
+        }
     }
 
     DisposableEffect(Unit) {
@@ -781,7 +1013,7 @@ private fun RealCampusWalkVideoPlayer(
                     override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
                         playerHolder.surface = Surface(st)
                         playerHolder.applyCenterCrop(width, height)
-                        playerHolder.loadClip(assetFileName, isActiveWalk)
+                        playerHolder.loadSegment(playerHolder.currentSegment, isActiveWalk)
                     }
 
                     override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
