@@ -85,7 +85,6 @@ fun DirectoryScreen(
     val filteredHalls = halls.filter { hall ->
         val matchesCategory = when (selectedCategory) {
             HallCategory.ALL -> true
-            HallCategory.AVAILABLE -> hall.isAvailableNow
             else -> hall.category == selectedCategory
         }
         val matchesWheelchair = !onlyWheelchairAccessible || hall.isWheelchairAccessible
@@ -141,7 +140,7 @@ fun DirectoryScreen(
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "12 مبنى رئيساً • المسارات التفصيلية من البوابة إلى القاعة • حالة الإشغال اللحظية",
+                            text = "12 مبنى رئيساً • المسارات التفصيلية من البوابة إلى القاعة",
                             style = MaterialTheme.typography.bodyMedium,
                             color = NeonCyan
                         )
@@ -349,7 +348,7 @@ fun DirectoryScreen(
 
                     Spacer(modifier = Modifier.height(10.dp))
 
-                    // Telemetry Chips (Capacity, Steps Count, Live Status) — horizontally scrollable to prevent clipping
+                    // Info Chips (Capacity, Steps Count) — horizontally scrollable to prevent clipping
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -357,30 +356,6 @@ fun DirectoryScreen(
                             .fillMaxWidth()
                             .horizontalScroll(rememberScrollState())
                     ) {
-                        // Live Status Pill
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (hall.isAvailableNow) NeonEmerald.copy(alpha = 0.16f) else TacticalGold.copy(alpha = 0.16f)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(8.dp)
-                                        .clip(CircleShape)
-                                        .background(if (hall.isAvailableNow) NeonEmerald else TacticalGold)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = hall.liveStatusText,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = if (hall.isAvailableNow) NeonEmerald else TacticalGold
-                                )
-                            }
-                        }
-
                         Surface(
                             shape = RoundedCornerShape(8.dp),
                             color = TacticalCardSurface,

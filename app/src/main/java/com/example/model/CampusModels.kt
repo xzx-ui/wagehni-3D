@@ -28,7 +28,6 @@ data class NavigationStep(
 
 enum class HallCategory(val label: String) {
     ALL("الكل"),
-    AVAILABLE("متاح الآن"),
     CLASSROOMS("قاعات"),
     LABS("معامل"),
     SERVICES("خدمات")

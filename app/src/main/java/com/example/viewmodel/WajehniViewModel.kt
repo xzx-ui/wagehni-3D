@@ -21,8 +21,7 @@ import java.util.Locale
 enum class TacticalScreen {
     CAMPUS_3D,
     DIRECTORY,
-    WALKTHROUGH,
-    INSIGHTS
+    WALKTHROUGH
 }
 
 data class WajehniUiState(

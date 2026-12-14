@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.DirectionsWalk
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.MenuBook
@@ -36,7 +35,6 @@ import com.example.ui.components.Campus3DSceneScreen
 import com.example.ui.components.Indoor3DWalkthroughScene
 import com.example.ui.components.TacticalRadarDialog
 import com.example.ui.screens.DirectoryScreen
-import com.example.ui.screens.FeasibilityInsightsScreen
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.TacticalDeepNavy
 import com.example.ui.theme.TacticalObsidian
@@ -108,8 +106,7 @@ fun WajehniTacticalApp(
                     val navItems = listOf(
                         Triple(TacticalScreen.CAMPUS_3D, "الحرم 3D", Icons.Default.Explore),
                         Triple(TacticalScreen.DIRECTORY, "دليل القاعات", Icons.Default.MenuBook),
-                        Triple(TacticalScreen.WALKTHROUGH, "التوجيه التكتيكي", Icons.Default.DirectionsWalk),
-                        Triple(TacticalScreen.INSIGHTS, "الجدوى", Icons.Default.Analytics)
+                        Triple(TacticalScreen.WALKTHROUGH, "التوجيه التكتيكي", Icons.Default.DirectionsWalk)
                     )
                     navItems.forEach { (screen, label, icon) ->
                         val selected = uiState.currentScreen == screen
@@ -186,7 +183,7 @@ fun WajehniTacticalApp(
                             onToggleWheelchair = viewModel::toggleWheelchairFilter,
                             onLaunchAerialDrop = viewModel::launchAerialDropAndNavigate,
                             onSpeakHallSummary = { hall ->
-                                viewModel.speakArabic("${hall.officialName} في ${hall.buildingName} ${hall.floorLabel}، ${hall.liveStatusText}")
+                                viewModel.speakArabic("${hall.officialName} في ${hall.buildingName} ${hall.floorLabel}")
                             }
                         )
                     }
@@ -219,10 +216,6 @@ fun WajehniTacticalApp(
                             },
                             onOpenRadarPopup = { viewModel.setRadarPopupOpen(true) }
                         )
-                    }
-
-                    TacticalScreen.INSIGHTS -> {
-                        FeasibilityInsightsScreen(buildings = uiState.buildings)
                     }
                 }
             }

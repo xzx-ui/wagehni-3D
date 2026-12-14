@@ -5,6 +5,11 @@ import android.opengl.Matrix
 import android.view.Choreographer
 import android.view.Surface
 import android.view.SurfaceView
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -32,11 +37,16 @@ import androidx.compose.material.icons.filled.Accessible
 import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FlightLand
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.RotateRight
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.ZoomOut
 import androidx.compose.material3.Button
@@ -164,6 +174,8 @@ fun Campus3DSceneScreen(
 
     var autoOrbit by remember { mutableStateOf(false) }
     var isAerialMode by remember { mutableStateOf(false) }
+    var isRoomsDrawerExpanded by remember { mutableStateOf(false) }
+    var showBuildingPins by remember { mutableStateOf(true) }
     var glbErrorMessage by remember { mutableStateOf<String?>(null) }
     var holder by remember { mutableStateOf<NativeFilamentHolder?>(null) }
     var projectedPins by remember { mutableStateOf<Map<Int, Offset>>(emptyMap()) }
@@ -236,8 +248,12 @@ fun Campus3DSceneScreen(
                         val eyeZ = curTz + horiz * cos(yawRad)
                         // Strict ground floor clamp: eyeY >= 1.5f ALWAYS (impossible to go underground!)
                         val eyeY = (curDist * sin(pitchRad)).coerceAtLeast(1.5)
-                        // Slight downward target offset (-0.75) frames campus cleanly in upper 60% above bottom sheet
-                        val lookY = if (isAerialMode) -0.4 else -0.75
+                        // Center campus cleanly depending on whether bottom rooms drawer is expanded or collapsed
+                        val lookY = when {
+                            isAerialMode -> -0.15
+                            isRoomsDrawerExpanded -> -0.75
+                            else -> -0.10
+                        }
 
                         val aspect = sw.toDouble() / sh.toDouble()
                         h.camera.setProjection(45.0, aspect, 0.2, 1000.0, Camera.Fov.VERTICAL)
@@ -511,7 +527,7 @@ fun Campus3DSceneScreen(
         // 2. Real-Mesh-Projected Building Pins:
         //    - 3D Orbit View: ONLY selected building's floating pin ("مبنى 01 ↓")
         //    - 86° Aerial Map Mode: ALL 14 clickable pills projected from their actual GLB mesh bounding boxes!
-        if (glbErrorMessage == null) {
+        if (glbErrorMessage == null && showBuildingPins) {
             if (isAerialMode) {
                 buildings.forEach { bld ->
                     val pos = projectedPins[bld.id] ?: return@forEach
@@ -653,6 +669,18 @@ fun Campus3DSceneScreen(
                         .border(1.dp, NeonCyan.copy(alpha = 0.4f), RoundedCornerShape(18.dp))
                         .padding(horizontal = 6.dp, vertical = 2.dp)
                 ) {
+                    IconButton(
+                        onClick = { showBuildingPins = !showBuildingPins },
+                        modifier = Modifier
+                            .size(38.dp)
+                            .testTag("toggle_pins_visibility_button")
+                    ) {
+                        Icon(
+                            imageVector = if (showBuildingPins) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                            contentDescription = if (showBuildingPins) "إخفاء أرقام المباني" else "إظهار أرقام المباني",
+                            tint = if (showBuildingPins) NeonCyan else TacticalTextSecondary
+                        )
+                    }
                     IconButton(
                         onClick = {
                             isAerialMode = !isAerialMode
@@ -838,73 +866,49 @@ fun Campus3DSceneScreen(
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.weight(1f)
                         )
-                        IconButton(
-                            onClick = onDismissScheduleAlert,
-                            modifier = Modifier.size(28.dp)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = TacticalCrimson.copy(alpha = 0.22f),
+                            modifier = Modifier
+                                .border(1.dp, TacticalCrimson.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
+                                .clickable { onDismissScheduleAlert() }
+                                .testTag("clear_notifications_button")
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = "إغلاق التنبيه",
-                                tint = TacticalTextSecondary,
-                                modifier = Modifier.size(16.dp)
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.NotificationsOff,
+                                    contentDescription = "مسح الإشعارات",
+                                    tint = TacticalCrimson,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "مسح",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = TacticalTextPrimary,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
                         }
                     }
                 }
             }
         }
 
-        // 4. Bottom Building Selector & Selected Building Tactical Card
+        // 4. Collapsible Bottom Building & Rooms Drawer (زر إدراج لإخفاء/إظهار القاعات)
         Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.BottomCenter)
                 .padding(horizontal = 12.dp, vertical = 10.dp)
         ) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(bottom = 8.dp)
-            ) {
-                buildings.forEach { bld ->
-                    val isSelected = bld.id == selectedBuilding.id
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = if (isSelected) bld.tacticalColor.copy(alpha = 0.22f) else TacticalDeepNavy.copy(alpha = 0.9f),
-                        modifier = Modifier
-                            .border(
-                                width = if (isSelected) 1.5.dp else 1.dp,
-                                color = if (isSelected) bld.tacticalColor else bld.tacticalColor.copy(alpha = 0.35f),
-                                shape = RoundedCornerShape(14.dp)
-                            )
-                            .clickable { onSelectBuilding(bld) }
-                            .testTag("building_chip_${bld.id}")
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(10.dp)
-                                    .clip(CircleShape)
-                                    .background(bld.tacticalColor)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = bld.shortTitle,
-                                style = MaterialTheme.typography.labelLarge,
-                                color = if (isSelected) bld.tacticalColor else TacticalTextPrimary,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-                    }
-                }
-            }
-
             val buildingHalls = halls.filter { hall ->
                 hall.buildingId == selectedBuilding.id &&
                     (selectedFloorFilter == null || hall.floorNumber == selectedFloorFilter)
@@ -913,109 +917,204 @@ fun Campus3DSceneScreen(
             }
             val primaryHall = buildingHalls.firstOrNull() ?: activeHall
 
+            // Prominent Collapse/Expand Drawer Toggle Pill (زر إدراج القاعات)
             Surface(
-                shape = RoundedCornerShape(20.dp),
+                shape = RoundedCornerShape(999.dp),
                 color = TacticalDeepNavy.copy(alpha = 0.94f),
                 modifier = Modifier
-                    .fillMaxWidth()
                     .border(
-                        width = 1.5.dp,
-                        color = selectedBuilding.tacticalColor.copy(alpha = 0.65f),
-                        shape = RoundedCornerShape(20.dp)
+                        width = 1.3.dp,
+                        color = if (isRoomsDrawerExpanded) NeonCyan else selectedBuilding.tacticalColor.copy(alpha = 0.8f),
+                        shape = RoundedCornerShape(999.dp)
                     )
-                    .testTag("selected_building_card")
+                    .clickable { isRoomsDrawerExpanded = !isRoomsDrawerExpanded }
+                    .testTag("toggle_rooms_drawer_button")
             ) {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = selectedBuilding.officialName,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = TacticalTextPrimary
-                            )
-                            Text(
-                                text = "${selectedBuilding.floorsCount} طوابق | ${selectedBuilding.entrancesCount} مداخل رئيسية",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = selectedBuilding.tacticalColor
-                            )
-                        }
-
-                        Button(
-                            onClick = { onLaunchAerialDrop(primaryHall) },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = NeonCyan,
-                                contentColor = TacticalObsidian
-                            ),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.testTag("campus_3d_drop_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.FlightLand,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "ملاحة ${primaryHall.code}",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = selectedBuilding.description,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = TacticalTextSecondary
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                ) {
+                    Icon(
+                        imageVector = if (isRoomsDrawerExpanded) Icons.Default.ExpandMore else Icons.Default.ExpandLess,
+                        contentDescription = if (isRoomsDrawerExpanded) "إخفاء القاعات" else "إظهار القاعات",
+                        tint = NeonCyan,
+                        modifier = Modifier.size(20.dp)
                     )
+                    Text(
+                        text = if (isRoomsDrawerExpanded) {
+                            "إدراج وإخفاء القاعات"
+                        } else {
+                            "${selectedBuilding.shortTitle} • إظهار القاعات (${buildingHalls.size})"
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = TacticalTextPrimary,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
 
-                    Spacer(modifier = Modifier.height(8.dp))
-
+            AnimatedVisibility(
+                visible = isRoomsDrawerExpanded,
+                enter = expandVertically(expandFrom = Alignment.Bottom) + fadeIn(),
+                exit = shrinkVertically(shrinkTowards = Alignment.Bottom) + fadeOut()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp)
+                ) {
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .horizontalScroll(rememberScrollState())
+                            .padding(bottom = 8.dp)
                     ) {
-                        buildingHalls.forEach { hall ->
+                        buildings.forEach { bld ->
+                            val isSelected = bld.id == selectedBuilding.id
                             Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = TacticalCardSurface,
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (isSelected) bld.tacticalColor.copy(alpha = 0.22f) else TacticalDeepNavy.copy(alpha = 0.9f),
                                 modifier = Modifier
                                     .border(
-                                        1.dp,
-                                        if (hall.isAvailableNow) NeonEmerald.copy(alpha = 0.6f) else TacticalGold.copy(alpha = 0.6f),
-                                        RoundedCornerShape(10.dp)
+                                        width = if (isSelected) 1.5.dp else 1.dp,
+                                        color = if (isSelected) bld.tacticalColor else bld.tacticalColor.copy(alpha = 0.35f),
+                                        shape = RoundedCornerShape(14.dp)
                                     )
-                                    .clickable { onLaunchAerialDrop(hall) }
-                                    .testTag("quick_hall_chip_${hall.rawNumber}")
+                                    .clickable { onSelectBuilding(bld) }
+                                    .testTag("building_chip_${bld.id}")
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                                 ) {
                                     Box(
                                         modifier = Modifier
-                                            .size(8.dp)
+                                            .size(10.dp)
                                             .clip(CircleShape)
-                                            .background(if (hall.isAvailableNow) NeonEmerald else TacticalGold)
+                                            .background(bld.tacticalColor)
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
-                                        text = "${hall.code} • ${hall.officialName} (${hall.floorLabel})",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = TacticalTextPrimary,
+                                        text = bld.shortTitle,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = if (isSelected) bld.tacticalColor else TacticalTextPrimary,
                                         maxLines = 1,
                                         softWrap = false
                                     )
+                                }
+                            }
+                        }
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = TacticalDeepNavy.copy(alpha = 0.94f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(
+                                width = 1.5.dp,
+                                color = selectedBuilding.tacticalColor.copy(alpha = 0.65f),
+                                shape = RoundedCornerShape(20.dp)
+                            )
+                            .testTag("selected_building_card")
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = selectedBuilding.officialName,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = TacticalTextPrimary
+                                    )
+                                    Text(
+                                        text = "${selectedBuilding.floorsCount} طوابق | ${selectedBuilding.entrancesCount} مداخل رئيسية",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = selectedBuilding.tacticalColor
+                                    )
+                                }
+
+                                Button(
+                                    onClick = { onLaunchAerialDrop(primaryHall) },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = NeonCyan,
+                                        contentColor = TacticalObsidian
+                                    ),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.testTag("campus_3d_drop_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.FlightLand,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "ملاحة ${primaryHall.code}",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = selectedBuilding.description,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = TacticalTextSecondary
+                            )
+
+                            Spacer(modifier = Modifier.height(8.dp))
+
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                            ) {
+                                buildingHalls.forEach { hall ->
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = TacticalCardSurface,
+                                        modifier = Modifier
+                                            .border(
+                                                1.dp,
+                                                selectedBuilding.tacticalColor.copy(alpha = 0.6f),
+                                                RoundedCornerShape(10.dp)
+                                            )
+                                            .clickable { onLaunchAerialDrop(hall) }
+                                            .testTag("quick_hall_chip_${hall.rawNumber}")
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(8.dp)
+                                                    .clip(CircleShape)
+                                                    .background(selectedBuilding.tacticalColor)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = "${hall.code} • ${hall.officialName} (${hall.floorLabel})",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = TacticalTextPrimary,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
