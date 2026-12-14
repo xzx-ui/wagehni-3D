@@ -19,9 +19,10 @@ class ExampleRobolectricTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val appName = context.getString(R.string.app_name)
         assertEquals("وجهني - الملاحة التكتيكية", appName)
-        assertEquals(5, CampusRepository.buildings.size)
-        assertTrue(CampusRepository.halls.any { it.code == "#315" && it.steps.size == 4 })
-        assertTrue(CampusRepository.halls.any { it.code == "#402" })
-        assertTrue(CampusRepository.halls.any { it.code == "#208" })
+        assertEquals(14, CampusRepository.buildings.size)
+        assertTrue(CampusRepository.halls.any { it.code == "#124" && it.steps.isNotEmpty() })
+        assertTrue(CampusRepository.halls.any { it.code == "#301" })
+        assertTrue(CampusRepository.halls.any { it.code == "#504" })
+        assertTrue(CampusRepository.halls.any { it.code == "#1028" })
     }
 }

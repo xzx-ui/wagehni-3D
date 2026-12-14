@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -73,6 +74,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
@@ -85,6 +87,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.model.CampusBuilding
 import com.example.model.CampusHall
+import com.example.model.CampusRepository
 import com.example.model.StepStage
 import com.example.sensors.CompassTelemetry
 import com.example.ui.theme.NeonCyan
@@ -125,6 +128,7 @@ fun Indoor3DWalkthroughScene(
     val context = LocalContext.current
     val currentStep = activeHall.steps.getOrElse(currentStepIndex) { activeHall.steps.first() }
     val buildingColor = buildings.find { it.id == activeHall.buildingId }?.tacticalColor ?: NeonCyan
+    val wingInfo = remember(activeHall) { CampusRepository.getWingRenderInfo(activeHall) }
 
     var hasCameraPermission by remember {
         mutableStateOf(
@@ -336,7 +340,9 @@ fun Indoor3DWalkthroughScene(
                     )
 
                     // Side Architectural Doors with Real Room Numbers along Left & Right Walls
-                    val doors = currentStep.sideDoorsInSegment
+                    val doors = currentStep.sideDoorsInSegment.ifEmpty {
+                        (wingInfo.leftRooms + wingInfo.rightRooms)
+                    }
                     if (doors.isNotEmpty() && i % 2 == 1) {
                         val doorLabel = doors[i % doors.size]
                         val isTargetDoor = doorLabel == activeHall.code
@@ -494,7 +500,106 @@ fun Indoor3DWalkthroughScene(
                 )
             }
 
-            // 9. Floating AR / Holographic Room Plaque when near Arrival or in AR Mode
+            // 9. Floating AR / Holographic Room Plaque & Live Compass Arrow when in AR Mode
+            if (isArCameraMode) {
+                val headingDelta = ((activeHall.radarAzimuthDeg - compass.azimuthDeg + 540f) % 360f) - 180f
+                val compassCenter = Offset(w * 0.5f, h * 0.28f)
+                drawCircle(
+                    color = Color.Black.copy(alpha = 0.65f),
+                    radius = 58f,
+                    center = compassCenter
+                )
+                drawCircle(
+                    color = NeonCyan.copy(alpha = 0.85f),
+                    radius = 58f,
+                    center = compassCenter,
+                    style = Stroke(width = 2.5f)
+                )
+                rotate(degrees = headingDelta, pivot = compassCenter) {
+                    val arrowPath = Path().apply {
+                        moveTo(compassCenter.x, compassCenter.y - 42f)
+                        lineTo(compassCenter.x + 22f, compassCenter.y + 18f)
+                        lineTo(compassCenter.x, compassCenter.y + 6f)
+                        lineTo(compassCenter.x - 22f, compassCenter.y + 18f)
+                        close()
+                    }
+                    drawPath(path = arrowPath, color = NeonEmerald)
+                }
+                drawContext.canvas.nativeCanvas.apply {
+                    doorLabelPaint.color = NeonCyan.toArgb()
+                    doorLabelPaint.textSize = 20f
+                    drawText(
+                        "AR • ${compass.azimuthDeg.roundToInt()}° → ${activeHall.code}",
+                        compassCenter.x,
+                        compassCenter.y + 82f,
+                        doorLabelPaint
+                    )
+                }
+            }
+
+            // Dynamic 2D Wing Floor-Plan Mini-Map (rendered for current route's building, stairs & bridges)
+            val mapW = 240f
+            val mapH = 128f
+            val mapLeft = 18f
+            val mapTop = h * 0.48f
+            drawRoundRect(
+                color = Color(0xCC0B111A),
+                topLeft = Offset(mapLeft, mapTop),
+                size = Size(mapW, mapH),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(14f, 14f)
+            )
+            drawRoundRect(
+                color = buildingColor.copy(alpha = 0.7f),
+                topLeft = Offset(mapLeft, mapTop),
+                size = Size(mapW, mapH),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(14f, 14f),
+                style = Stroke(width = 1.8f)
+            )
+            val wingRooms = (wingInfo.leftRooms + wingInfo.rightRooms).take(6)
+            val slotW = (mapW - 24f) / wingRooms.size.coerceAtLeast(1)
+            wingRooms.forEachIndexed { idx, rCode ->
+                val isTarget = rCode == activeHall.rawNumber || rCode == activeHall.code
+                val rx = mapLeft + 12f + idx * slotW
+                val ry = mapTop + 34f
+                drawRoundRect(
+                    color = if (isTarget) NeonEmerald.copy(alpha = 0.85f) else Color(0xFF1A2638),
+                    topLeft = Offset(rx + 2f, ry),
+                    size = Size((slotW - 4f).coerceAtLeast(10f), 32f),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(6f, 6f)
+                )
+                drawContext.canvas.nativeCanvas.apply {
+                    doorLabelPaint.color = if (isTarget) android.graphics.Color.BLACK else android.graphics.Color.WHITE
+                    doorLabelPaint.textSize = 14f
+                    drawText(rCode.take(4), rx + slotW * 0.5f, ry + 21f, doorLabelPaint)
+                }
+            }
+            drawContext.canvas.nativeCanvas.apply {
+                doorLabelPaint.color = NeonCyan.toArgb()
+                doorLabelPaint.textSize = 15f
+                drawText(
+                    "${wingInfo.buildingLabel} • ${wingInfo.floorLabel}",
+                    mapLeft + mapW * 0.5f,
+                    mapTop + 22f,
+                    doorLabelPaint
+                )
+                doorLabelPaint.color = TacticalGold.toArgb()
+                doorLabelPaint.textSize = 13f
+                drawText(
+                    wingInfo.stairLandmark.take(28),
+                    mapLeft + mapW * 0.5f,
+                    mapTop + 92f,
+                    doorLabelPaint
+                )
+                doorLabelPaint.color = android.graphics.Color.LTGRAY
+                doorLabelPaint.textSize = 12f
+                drawText(
+                    wingInfo.connectedBridges.firstOrNull().orEmpty().take(30),
+                    mapLeft + mapW * 0.5f,
+                    mapTop + 114f,
+                    doorLabelPaint
+                )
+            }
+
             if (isArCameraMode || currentStep.stage == StepStage.ARRIVAL) {
                 val badgeW = 290f
                 val badgeH = 95f
@@ -539,6 +644,7 @@ fun Indoor3DWalkthroughScene(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .statusBarsPadding()
                 .align(Alignment.TopCenter)
                 .padding(horizontal = 12.dp, vertical = 8.dp)
         ) {

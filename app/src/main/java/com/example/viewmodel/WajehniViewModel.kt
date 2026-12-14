@@ -80,7 +80,10 @@ data class WajehniUiState(
     val selectedCategory: HallCategory = HallCategory.ALL,
     val onlyWheelchairAccessible: Boolean = false,
     val showIotLiveOverlay: Boolean = true,
-    val activeHall: CampusHall = CampusRepository.halls[3], // Default #315 Cyber Security Lab per CUJ
+    val showGlbModel: Boolean = false,
+    val activeHall: CampusHall = CampusRepository.halls.firstOrNull { it.rawNumber == "124" } ?: CampusRepository.halls.first(),
+    val pendingBookingHall: CampusHall? = null,
+    val bookingDetailsByCode: Map<String, String> = emptyMap(),
     val currentStepIndex: Int = 0,
     val isContinuousWalkActive: Boolean = false,
     val stepProgressFraction: Float = 0f,
@@ -196,8 +199,48 @@ class WajehniViewModel : ViewModel() {
         _uiState.update { it.copy(selectedCategory = category) }
     }
 
+    fun selectBuildingByMeshName(meshName: String) {
+        val found = _uiState.value.buildings.find {
+            it.glbMeshName.equals(meshName, ignoreCase = true) ||
+                it.shortTitle.equals(meshName, ignoreCase = true)
+        } ?: return
+        _uiState.update { it.copy(selectedBuilding = found) }
+    }
+
+    fun toggleGlbModel() {
+        _uiState.update { it.copy(showGlbModel = !it.showGlbModel) }
+    }
+
+    fun openBookingModal(hall: CampusHall) {
+        _uiState.update { it.copy(pendingBookingHall = hall) }
+    }
+
+    fun dismissBookingModal() {
+        _uiState.update { it.copy(pendingBookingHall = null) }
+    }
+
     fun toggleWheelchairFilter() {
-        _uiState.update { it.copy(onlyWheelchairAccessible = !it.onlyWheelchairAccessible) }
+        _uiState.update { state ->
+            val nextWheelchair = !state.onlyWheelchairAccessible
+            val updatedHalls = state.halls.map { h ->
+                h.copy(
+                    steps = com.example.model.CampusRouteGraph.buildRouteSteps(
+                        targetBuildingId = h.buildingId,
+                        targetFloor = h.floorNumber,
+                        targetCode = h.code,
+                        targetName = h.officialName,
+                        sideDoors = h.steps.lastOrNull()?.sideDoorsInSegment ?: emptyList(),
+                        wheelchairOnly = nextWheelchair
+                    )
+                )
+            }
+            val updatedActive = updatedHalls.find { it.code == state.activeHall.code } ?: state.activeHall
+            state.copy(
+                onlyWheelchairAccessible = nextWheelchair,
+                halls = updatedHalls,
+                activeHall = updatedActive
+            )
+        }
     }
 
     fun toggleIotLiveOverlay() {
@@ -227,14 +270,15 @@ class WajehniViewModel : ViewModel() {
         _uiState.update { it.copy(scheduleAlertDismissed = true) }
     }
 
-    fun bookHall(hallCode: String) {
+    fun bookHall(hallCode: String, dateLabel: String = "اليوم", timeSlot: String = "10:00 - 11:30") {
         _uiState.update { state ->
             val updatedBooked = state.bookedHallCodes + hallCode
+            val detail = "$dateLabel • $timeSlot"
             val updatedHalls = state.halls.map { hall ->
                 if (hall.code == hallCode) {
                     hall.copy(
                         isAvailableNow = false,
-                        liveStatusText = "محجوز لك الآن (مؤكد)"
+                        liveStatusText = "محجوز لك ($timeSlot)"
                     )
                 } else {
                     hall
@@ -243,11 +287,13 @@ class WajehniViewModel : ViewModel() {
             val updatedActive = updatedHalls.find { it.code == state.activeHall.code } ?: state.activeHall
             state.copy(
                 bookedHallCodes = updatedBooked,
+                bookingDetailsByCode = state.bookingDetailsByCode + (hallCode to detail),
+                pendingBookingHall = null,
                 halls = updatedHalls,
                 activeHall = updatedActive
             )
         }
-        speakArabic("تم تأكيد حجز القاعة $hallCode بنجاح في النظام الأكاديمي.")
+        speakArabic("تم تأكيد حجز القاعة $hallCode ($dateLabel - $timeSlot) بنجاح.")
     }
 
     /**

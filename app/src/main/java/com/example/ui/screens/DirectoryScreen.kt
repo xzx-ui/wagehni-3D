@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -83,7 +84,11 @@ fun DirectoryScreen(
     modifier: Modifier = Modifier
 ) {
     val filteredHalls = halls.filter { hall ->
-        val matchesCategory = selectedCategory == HallCategory.ALL || hall.category == selectedCategory
+        val matchesCategory = when (selectedCategory) {
+            HallCategory.ALL -> true
+            HallCategory.AVAILABLE -> hall.isAvailableNow
+            else -> hall.category == selectedCategory
+        }
         val matchesWheelchair = !onlyWheelchairAccessible || hall.isWheelchairAccessible
         val q = searchQuery.trim()
         val matchesQuery = q.isEmpty() ||
@@ -100,6 +105,7 @@ fun DirectoryScreen(
         modifier = modifier
             .fillMaxSize()
             .background(TacticalObsidian)
+            .statusBarsPadding()
             .testTag("directory_screen_list"),
         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -208,7 +214,9 @@ fun DirectoryScreen(
                         label = {
                             Text(
                                 text = category.label,
-                                style = MaterialTheme.typography.labelLarge
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         },
                         colors = FilterChipDefaults.filterChipColors(
@@ -485,7 +493,7 @@ fun DirectoryScreen(
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = "الهيكل الطوبوغرافي للكلية (المباني الـ 5 الرئيسية)",
+                    text = "الهيكل الطوبوغرافي للكلية (12 مبنى أكاديمي + المرافق)",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = TacticalTextPrimary

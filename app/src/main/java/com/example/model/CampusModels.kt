@@ -21,22 +21,22 @@ data class NavigationStep(
     val instruction: String,
     val voiceGuidanceArabic: String,
     val distanceMeters: Int,
-    val landmarkIconType: String, // "GATE", "ELEVATOR", "CORRIDOR", "ROOM"
+    val landmarkIconType: String, // "GATE", "ELEVATOR", "CORRIDOR", "ROOM", "BRIDGE"
     val targetTurnAngle: Float = 0f, // -45 left, 0 straight, +45 right
     val sideDoorsInSegment: List<String> = emptyList()
 )
 
 enum class HallCategory(val label: String) {
     ALL("الكل"),
-    CONFERENCES("مؤتمرات"),
-    TECH_AI("حاسب وتقنية"),
-    AUDITORIUMS("مدرجات كبرى"),
-    FINANCE_ADMIN("مالية وإدارة"),
-    DIGITAL_RESEARCH("بحث رقمي")
+    AVAILABLE("متاح الآن"),
+    CLASSROOMS("قاعات"),
+    LABS("معامل"),
+    SERVICES("خدمات")
 }
 
 data class CampusBuilding(
     val id: Int,
+    val glbMeshName: String,
     val shortTitle: String,
     val officialName: String,
     val floorsCount: Int,
@@ -44,7 +44,6 @@ data class CampusBuilding(
     val colorName: String,
     val tacticalColor: Color,
     val description: String,
-    // Relative 3D grid coordinates (-1.0f to 1.0f) and footprint dimensions
     val gridX: Float,
     val gridZ: Float,
     val widthUnits: Float,
@@ -56,12 +55,12 @@ data class CampusBuilding(
 )
 
 data class CampusHall(
-    val code: String,          // e.g. "#402"
-    val rawNumber: String,     // e.g. "402"
+    val code: String,          // e.g. "#301"
+    val rawNumber: String,     // e.g. "301"
     val officialName: String,
     val buildingId: Int,
     val buildingName: String,
-    val floorNumber: Int,      // 0 = Ground, 1..4 = Floors
+    val floorNumber: Int,      // 0 = Ground, 2 = Upper
     val floorLabel: String,
     val capacityLabel: String,
     val category: HallCategory,
@@ -75,6 +74,16 @@ data class CampusHall(
     val radarAzimuthDeg: Float,
     val steps: List<NavigationStep>,
     val specialtyKeywords: List<String>
+)
+
+data class WingRenderInfo(
+    val buildingId: Int,
+    val buildingLabel: String,
+    val floorLabel: String,
+    val leftRooms: List<String>,
+    val rightRooms: List<String>,
+    val connectedBridges: List<String>,
+    val stairLandmark: String
 )
 
 data class FeasibilityMetric(
@@ -96,697 +105,448 @@ data class RoadmapMilestone(
     val accentColor: Color
 )
 
+/**
+ * Dynamic indoor/campus routing graph connecting all 12 buildings, floors,
+ * courtyard staircases, and upper skybridges.
+ */
+object CampusRouteGraph {
+
+    private data class RouteNode(val buildingId: Int, val floor: Int)
+    private data class Edge(val to: RouteNode, val label: String, val distMeters: Int, val isBridge: Boolean = false, val isStair: Boolean = false)
+
+    // Upper skybridges: 01<->02, 01<->12, 11<->12, 03<->04<->05<->06<->07<->08<->09<->10
+    private val upperBridgePairs = listOf(
+        1 to 2, 1 to 12, 11 to 12,
+        3 to 4, 4 to 5, 5 to 6, 6 to 7, 7 to 8, 8 to 9, 9 to 10
+    )
+
+    // Ground longitudinal spine connections
+    private val groundPairs = listOf(
+        1 to 2, 2 to 3, 3 to 4, 4 to 5, 5 to 6,
+        7 to 8, 8 to 9, 9 to 10, 10 to 11, 11 to 12,
+        1 to 12, 6 to 7,
+        2 to 13, 3 to 13, 10 to 13, 11 to 13, // Cafeteria (13)
+        6 to 14, 7 to 14                      // Library (14)
+    )
+
+    private fun bridgeLabel(a: Int, b: Int): String = when {
+        (a == 6 && b == 7) || (a == 7 && b == 6) -> "جسر C2 العلوي ذو البلاط الأحمر (06 ↔ 07)"
+        (a == 1 && b == 12) || (a == 12 && b == 1) -> "الجسر العلوي الجنوبي المفتوح (01 ↔ 12)"
+        (a == 7 && b == 8) || (a == 8 && b == 7) -> "الجسر المزدوج المغطى (07 ↔ 08)"
+        else -> "الجسر العلوي الرابط بين مبنى ${a.toString().padStart(2, '0')} ومبنى ${b.toString().padStart(2, '0')}"
+    }
+
+    private fun stairLabel(bId: Int): String = when (bId) {
+        1 -> "الدرج البرجي ثلاثي الأدوار في فناء مبنى 01"
+        4, 5 -> "درج V المزدوج في فناء 04 ↔ 05"
+        6, 7 -> "الدرج الخارجي ذو الأعمدة الأسطوانية قرب المكتبة"
+        8 -> "الدرج المركزي المفتوح بين الجسرين (07 ↔ 08)"
+        9 -> "درج V المزدوج في فناء 08 ↔ 09"
+        11, 12 -> "درج V المزدوج في فناء 11 ↔ 12"
+        else -> "الدرج والمصعد الداخلي في مبنى ${bId.toString().padStart(2, '0')}"
+    }
+
+    private fun neighbors(node: RouteNode, wheelchairOnly: Boolean): List<Edge> {
+        val list = mutableListOf<Edge>()
+        // Vertical transition inside same building
+        if (node.buildingId in 1..13) {
+            val otherFloor = if (node.floor == 0) 2 else 0
+            val vLabel = if (wheelchairOnly) {
+                "استخدم المصعد الكهربائي المجهز للكراسي المتحركة"
+            } else {
+                "اصعد عبر ${stairLabel(node.buildingId)}"
+            }
+            list.add(Edge(RouteNode(node.buildingId, otherFloor), vLabel, 14, isStair = true))
+        }
+        if (node.floor == 0) {
+            for ((a, b) in groundPairs) {
+                if (a == node.buildingId) list.add(Edge(RouteNode(b, 0), "الممر الأرضي المظلل نحو مبنى ${b.toString().padStart(2, '0')}", 22))
+                if (b == node.buildingId) list.add(Edge(RouteNode(a, 0), "الممر الأرضي المظلل نحو مبنى ${a.toString().padStart(2, '0')}", 22))
+            }
+        } else if (node.floor == 2) {
+            for ((a, b) in upperBridgePairs) {
+                if (a == node.buildingId) list.add(Edge(RouteNode(b, 2), bridgeLabel(a, b), 20, isBridge = true))
+                if (b == node.buildingId) list.add(Edge(RouteNode(a, 2), bridgeLabel(b, a), 20, isBridge = true))
+            }
+        }
+        return list
+    }
+
+    fun buildRouteSteps(
+        targetBuildingId: Int,
+        targetFloor: Int,
+        targetCode: String,
+        targetName: String,
+        sideDoors: List<String>,
+        fromBuildingId: Int = 1,
+        fromFloor: Int = 0,
+        wheelchairOnly: Boolean = false
+    ): List<NavigationStep> {
+        val start = RouteNode(fromBuildingId, fromFloor)
+        val goal = RouteNode(targetBuildingId, targetFloor)
+
+        val queue = ArrayDeque<RouteNode>()
+        val parent = mutableMapOf<RouteNode, Pair<RouteNode, Edge>?>()
+        queue.add(start)
+        parent[start] = null
+
+        while (queue.isNotEmpty()) {
+            val curr = queue.removeFirst()
+            if (curr == goal) break
+            for (edge in neighbors(curr, wheelchairOnly)) {
+                if (edge.to !in parent) {
+                    parent[edge.to] = curr to edge
+                    queue.add(edge.to)
+                }
+            }
+        }
+
+        val pathEdges = mutableListOf<Edge>()
+        var trace: RouteNode? = goal
+        while (trace != null && parent[trace] != null) {
+            val (prev, edge) = parent[trace]!!
+            pathEdges.add(edge)
+            trace = prev
+        }
+        pathEdges.reverse()
+
+        val steps = mutableListOf<NavigationStep>()
+        var idx = 1
+        steps.add(
+            NavigationStep(
+                stepIndex = idx++,
+                stage = StepStage.EXTERIOR,
+                title = "نقطة الانطلاق والممر الرئيسي",
+                instruction = "انطلق من الساحة الرئيسية عبر الممر المظلل باتجاه ${buildingShort(targetBuildingId)}.",
+                voiceGuidanceArabic = "ابدأ التوجه نحو ${buildingShort(targetBuildingId)} عبر الممر الرئيسي المظلل.",
+                distanceMeters = 25,
+                landmarkIconType = "GATE",
+                targetTurnAngle = 0f
+            )
+        )
+
+        val verticalEdge = pathEdges.firstOrNull { it.isStair }
+        val bridgeEdges = pathEdges.filter { it.isBridge }
+
+        if (verticalEdge != null) {
+            steps.add(
+                NavigationStep(
+                    stepIndex = idx++,
+                    stage = StepStage.VERTICAL,
+                    title = if (targetFloor == 2) "الصعود للدور العلوي" else "النزول للدور الأرضي",
+                    instruction = verticalEdge.label,
+                    voiceGuidanceArabic = verticalEdge.label,
+                    distanceMeters = verticalEdge.distMeters,
+                    landmarkIconType = "ELEVATOR",
+                    targetTurnAngle = 0f
+                )
+            )
+        }
+
+        if (bridgeEdges.isNotEmpty()) {
+            val summary = bridgeEdges.joinToString(" ثم ") { it.label }
+            steps.add(
+                NavigationStep(
+                    stepIndex = idx++,
+                    stage = StepStage.CORRIDOR,
+                    title = "عبور الجسر العلوي والممر",
+                    instruction = "اعبر عبر $summary وصولاً إلى جناح ${buildingShort(targetBuildingId)}.",
+                    voiceGuidanceArabic = "اعبر ${bridgeEdges.first().label} باتجاه ${buildingShort(targetBuildingId)}.",
+                    distanceMeters = bridgeEdges.sumOf { it.distMeters },
+                    landmarkIconType = "BRIDGE",
+                    targetTurnAngle = if (targetBuildingId >= 7) 45f else -45f,
+                    sideDoorsInSegment = sideDoors
+                )
+            )
+        } else {
+            steps.add(
+                NavigationStep(
+                    stepIndex = idx++,
+                    stage = StepStage.CORRIDOR,
+                    title = "الممر الداخلي لجناح ${buildingShort(targetBuildingId)}",
+                    instruction = "تقدّم في الممر الداخلي ${if (targetFloor == 0) "بالدور الأرضي" else "بالدور العلوي"} مروراً بالقاعات المجاورة.",
+                    voiceGuidanceArabic = "سر مباشرة داخل ممر ${buildingShort(targetBuildingId)}.",
+                    distanceMeters = 18,
+                    landmarkIconType = "CORRIDOR",
+                    targetTurnAngle = 0f,
+                    sideDoorsInSegment = sideDoors
+                )
+            )
+        }
+
+        steps.add(
+            NavigationStep(
+                stepIndex = idx,
+                stage = StepStage.ARRIVAL,
+                title = "الوصول إلى $targetCode",
+                instruction = "وصلت إلى وجهتك: $targetName ($targetCode).",
+                voiceGuidanceArabic = "لقد وصلت إلى $targetName.",
+                distanceMeters = 5,
+                landmarkIconType = "ROOM",
+                targetTurnAngle = 0f,
+                sideDoorsInSegment = sideDoors
+            )
+        )
+        return steps
+    }
+
+    private fun buildingShort(id: Int): String = when (id) {
+        13 -> "الكافتيريا"
+        14 -> "المكتبة"
+        else -> "مبنى ${id.toString().padStart(2, '0')}"
+    }
+}
+
 object CampusRepository {
 
     val buildings: List<CampusBuilding> = listOf(
-        CampusBuilding(
-            id = 1,
-            shortTitle = "مبنى 1",
-            officialName = "مبنى 1",
-            floorsCount = 4,
-            entrancesCount = 2,
-            colorName = "فيروزي تكتيكي",
-            tacticalColor = NeonCyan,
-            description = "مبنى 1 في الحرم الجامعي",
-            gridX = -0.52f,
-            gridZ = -0.35f,
-            widthUnits = 0.36f,
-            depthUnits = 0.28f,
-            radarAngleDeg = 315f,
-            radarDistanceRatio = 0.62f,
-            energySavingPercent = 34,
-            crowdLoadPercent = 42
-        ),
-        CampusBuilding(
-            id = 2,
-            shortTitle = "مبنى 2",
-            officialName = "مبنى 2",
-            floorsCount = 4,
-            entrancesCount = 2,
-            colorName = "أخضر نيون",
-            tacticalColor = NeonEmerald,
-            description = "مبنى 2 في الحرم الجامعي",
-            gridX = 0.48f,
-            gridZ = -0.32f,
-            widthUnits = 0.36f,
-            depthUnits = 0.28f,
-            radarAngleDeg = 45f,
-            radarDistanceRatio = 0.58f,
-            energySavingPercent = 41,
-            crowdLoadPercent = 55
-        ),
-        CampusBuilding(
-            id = 3,
-            shortTitle = "مبنى 3",
-            officialName = "مبنى 3",
-            floorsCount = 3,
-            entrancesCount = 2,
-            colorName = "ذهبي تكتيكي",
-            tacticalColor = TacticalGold,
-            description = "مبنى 3 في الحرم الجامعي",
-            gridX = -0.50f,
-            gridZ = 0.38f,
-            widthUnits = 0.34f,
-            depthUnits = 0.26f,
-            radarAngleDeg = 225f,
-            radarDistanceRatio = 0.65f,
-            energySavingPercent = 29,
-            crowdLoadPercent = 38
-        ),
-        CampusBuilding(
-            id = 4,
-            shortTitle = "مبنى 4",
-            officialName = "مبنى 4",
-            floorsCount = 2,
-            entrancesCount = 2,
-            colorName = "أزرق محيطي",
-            tacticalColor = OceanBlue,
-            description = "مبنى 4 في الحرم الجامعي",
-            gridX = 0.50f,
-            gridZ = 0.38f,
-            widthUnits = 0.38f,
-            depthUnits = 0.26f,
-            radarAngleDeg = 135f,
-            radarDistanceRatio = 0.60f,
-            energySavingPercent = 48,
-            crowdLoadPercent = 24
-        ),
-        CampusBuilding(
-            id = 5,
-            shortTitle = "مبنى 5",
-            officialName = "مبنى 5",
-            floorsCount = 3,
-            entrancesCount = 3,
-            colorName = "بنفسجي نيون",
-            tacticalColor = InnovationPurple,
-            description = "مبنى 5 في الحرم الجامعي",
-            gridX = 0.0f,
-            gridZ = 0.02f,
-            widthUnits = 0.32f,
-            depthUnits = 0.30f,
-            radarAngleDeg = 12f,
-            radarDistanceRatio = 0.28f,
-            energySavingPercent = 39,
-            crowdLoadPercent = 31
-        ),
-        CampusBuilding(
-            id = 6,
-            shortTitle = "مبنى 6",
-            officialName = "مبنى 6",
-            floorsCount = 4,
-            entrancesCount = 2,
-            colorName = "سماوي تكتيكي",
-            tacticalColor = NeonCyan,
-            description = "مبنى 6 في الحرم الجامعي",
-            gridX = -0.85f,
-            gridZ = -0.35f,
-            widthUnits = 0.32f,
-            depthUnits = 0.26f,
-            radarAngleDeg = 300f,
-            radarDistanceRatio = 0.85f,
-            energySavingPercent = 32,
-            crowdLoadPercent = 46
-        ),
-        CampusBuilding(
-            id = 7,
-            shortTitle = "مبنى 7",
-            officialName = "مبنى 7",
-            floorsCount = 5,
-            entrancesCount = 3,
-            colorName = "أخضر زمردي",
-            tacticalColor = NeonEmerald,
-            description = "مبنى 7 في الحرم الجامعي",
-            gridX = 0.85f,
-            gridZ = -0.32f,
-            widthUnits = 0.35f,
-            depthUnits = 0.28f,
-            radarAngleDeg = 60f,
-            radarDistanceRatio = 0.82f,
-            energySavingPercent = 37,
-            crowdLoadPercent = 62
-        ),
-        CampusBuilding(
-            id = 8,
-            shortTitle = "مبنى 8",
-            officialName = "مبنى 8",
-            floorsCount = 3,
-            entrancesCount = 4,
-            colorName = "كهرماني تكتيكي",
-            tacticalColor = TacticalGold,
-            description = "مبنى 8 في الحرم الجامعي",
-            gridX = -0.85f,
-            gridZ = 0.38f,
-            widthUnits = 0.32f,
-            depthUnits = 0.26f,
-            radarAngleDeg = 240f,
-            radarDistanceRatio = 0.85f,
-            energySavingPercent = 28,
-            crowdLoadPercent = 58
-        ),
-        CampusBuilding(
-            id = 9,
-            shortTitle = "مبنى 9",
-            officialName = "مبنى 9",
-            floorsCount = 2,
-            entrancesCount = 4,
-            colorName = "وردي تكتيكي",
-            tacticalColor = InnovationPurple,
-            description = "مبنى 9 في الحرم الجامعي",
-            gridX = 0.85f,
-            gridZ = 0.38f,
-            widthUnits = 0.40f,
-            depthUnits = 0.30f,
-            radarAngleDeg = 120f,
-            radarDistanceRatio = 0.84f,
-            energySavingPercent = 45,
-            crowdLoadPercent = 20
-        ),
-        CampusBuilding(
-            id = 10,
-            shortTitle = "مبنى 10",
-            officialName = "مبنى 10",
-            floorsCount = 2,
-            entrancesCount = 2,
-            colorName = "نيلي تكتيكي",
-            tacticalColor = OceanBlue,
-            description = "مبنى 10 في الحرم الجامعي",
-            gridX = -0.50f,
-            gridZ = 0.82f,
-            widthUnits = 0.38f,
-            depthUnits = 0.28f,
-            radarAngleDeg = 200f,
-            radarDistanceRatio = 0.90f,
-            energySavingPercent = 30,
-            crowdLoadPercent = 35
-        ),
-        CampusBuilding(
-            id = 11,
-            shortTitle = "مبنى 11",
-            officialName = "مبنى 11",
-            floorsCount = 3,
-            entrancesCount = 2,
-            colorName = "تيل تكتيكي",
-            tacticalColor = NeonCyan,
-            description = "مبنى 11 في الحرم الجامعي",
-            gridX = 0.50f,
-            gridZ = 0.82f,
-            widthUnits = 0.34f,
-            depthUnits = 0.26f,
-            radarAngleDeg = 160f,
-            radarDistanceRatio = 0.88f,
-            energySavingPercent = 65,
-            crowdLoadPercent = 22
-        ),
-        CampusBuilding(
-            id = 12,
-            shortTitle = "مبنى 12",
-            officialName = "مبنى 12",
-            floorsCount = 4,
-            entrancesCount = 2,
-            colorName = "بنفسجي تكتيكي",
-            tacticalColor = InnovationPurple,
-            description = "مبنى 12 في الحرم الجامعي",
-            gridX = 0.0f,
-            gridZ = 0.80f,
-            widthUnits = 0.36f,
-            depthUnits = 0.28f,
-            radarAngleDeg = 180f,
-            radarDistanceRatio = 0.80f,
-            energySavingPercent = 42,
-            crowdLoadPercent = 40
-        )
+        CampusBuilding(1, "Building_01", "مبنى 01", "مبنى 01 - أكاديمية سيسكو والشبكات", 2, 2, "فيروزي", NeonCyan, "أكاديمية سيسكو ومعامل الشبكات والوسائط", -0.52f, 0.82f, 0.34f, 0.22f, 220f, 0.85f, 36, 48),
+        CampusBuilding(2, "Building_02", "مبنى 02", "مبنى 02 - تقنية المعلومات والسلامة", 2, 2, "زمردي", NeonEmerald, "قسم تقنية المعلومات والصحة والسلامة المهنية", -0.52f, 0.49f, 0.34f, 0.22f, 240f, 0.62f, 32, 41),
+        CampusBuilding(3, "Building_03", "مبنى 03", "مبنى 03 - الشبكات وأنظمة التشغيل", 2, 2, "أزرق", OceanBlue, "معامل الشبكات وأنظمة التشغيل والاتصالات الضوئية وSBC", -0.52f, 0.16f, 0.34f, 0.22f, 265f, 0.48f, 30, 55),
+        CampusBuilding(4, "Building_04", "مبنى 04", "مبنى 04 - ورش وتجميع الحاسب", 2, 2, "ذهبي", TacticalGold, "ورش الحاسب وتجميع الحاسب ومعامل أنظمة التشغيل", -0.52f, -0.16f, 0.34f, 0.22f, 285f, 0.48f, 28, 52),
+        CampusBuilding(5, "Building_05", "مبنى 05", "مبنى 05 - قسم تقنية الاتصالات", 2, 2, "بنفسجي", InnovationPurple, "قسم تقنية الاتصالات وخطوط النقل والألياف البصرية", -0.52f, -0.49f, 0.34f, 0.22f, 310f, 0.62f, 35, 44),
+        CampusBuilding(6, "Building_06", "مبنى 06", "مبنى 06 - الهوائيات والتدرب الإلكتروني", 2, 2, "فيروزي", NeonCyan, "الهوائيات والمايكروويف والنادي العلمي والتدرب الإلكتروني C2", -0.52f, -0.82f, 0.34f, 0.22f, 330f, 0.85f, 40, 38),
+        CampusBuilding(7, "Building_07", "مبنى 07", "مبنى 07 - ورش الإلكترونيات وذكرى", 2, 2, "زمردي", NeonEmerald, "ورش الإلكترونيات ومعمل PLC وقرطاسية ذكرى", 0.52f, -0.82f, 0.34f, 0.22f, 30f, 0.85f, 33, 60),
+        CampusBuilding(8, "Building_08", "مبنى 08", "مبنى 08 - التحكم الآلي والكهربائية", 2, 2, "أزرق", OceanBlue, "معامل التحكم الآلي MATLAB والهندسة الكهربائية", 0.52f, -0.49f, 0.34f, 0.22f, 50f, 0.62f, 31, 47),
+        CampusBuilding(9, "Building_09", "مبنى 09", "مبنى 09 - قسم التقنية الإلكترونية", 2, 2, "ذهبي", TacticalGold, "رئاسة قسم التقنية الإلكترونية ومعمل المشاريع", 0.52f, -0.16f, 0.34f, 0.22f, 75f, 0.48f, 29, 39),
+        CampusBuilding(10, "Building_10", "مبنى 10", "مبنى 10 - العيادة وFAB LAB", 2, 2, "بنفسجي", InnovationPurple, "العيادة الطبية والتنسيق الوظيفي ومعمل التصنيع الرقمي FAB LAB", 0.52f, 0.16f, 0.34f, 0.22f, 95f, 0.48f, 37, 45),
+        CampusBuilding(11, "Building_11", "مبنى 11", "مبنى 11 - القاعات التدريبية", 2, 2, "فيروزي", NeonCyan, "القاعات التدريبية العامة ومكاتب المدربين", 0.52f, 0.49f, 0.34f, 0.22f, 120f, 0.62f, 34, 50),
+        CampusBuilding(12, "Building_12", "مبنى 12", "مبنى 12 - القبول والتسجيل والحاسب", 2, 2, "زمردي", NeonEmerald, "القبول والتسجيل والتدريب التعاوني وقسم تقنية الحاسب", 0.52f, 0.82f, 0.34f, 0.22f, 145f, 0.85f, 42, 65),
+        CampusBuilding(13, "Cafeteria", "الكافتيريا", "الكافتيريا ونادي الموهبة / الخيال", 2, 2, "ذهبي", TacticalGold, "الكافتيريا المركزية بالدور الأرضي ونادي الموهبة بالعلوي", 0.0f, 0.14f, 0.28f, 0.24f, 180f, 0.18f, 25, 72),
+        CampusBuilding(14, "Library", "المكتبة", "المكتبة الرئيسية", 1, 2, "أزرق", OceanBlue, "المكتبة الرئيسية ومصادر التعلم بالواجهة الشمالية", 0.0f, -0.82f, 0.28f, 0.20f, 0f, 0.82f, 45, 28)
     )
 
-    val halls: List<CampusHall> = listOf(
-        CampusHall(
-            code = "#402",
-            rawNumber = "402",
-            officialName = "قاعة الشيخ صالح الفهد للمؤتمرات",
-            buildingId = 1,
-            buildingName = "مبنى 1",
-            floorNumber = 4,
-            floorLabel = "الدور الرابع",
-            capacityLabel = "250 مقعداً",
-            category = HallCategory.CONFERENCES,
-            isAvailableNow = true,
-            liveStatusText = "متاح الآن (حجز مجاني)",
-            currentLecturer = "متاحة للحجز الفوري والندوات",
-            currentTopic = "ملتقى الهندسة التطبيقية والأنظمة الذكية",
+    private fun hall(
+        rawNumber: String,
+        officialName: String,
+        buildingId: Int,
+        floorNumber: Int,
+        category: HallCategory,
+        isAvailableNow: Boolean,
+        lecturer: String = "هيئة التدريب",
+        topic: String = officialName,
+        capacity: String = "28 متدرباً",
+        sideDoors: List<String> = emptyList(),
+        keywords: List<String> = emptyList(),
+        codeOverride: String? = null
+    ): CampusHall {
+        val bld = buildings.first { it.id == buildingId }
+        val code = codeOverride ?: "#$rawNumber"
+        val floorLabel = if (floorNumber == 0) "الدور الأرضي" else "الدور العلوي"
+        return CampusHall(
+            code = code,
+            rawNumber = rawNumber,
+            officialName = officialName,
+            buildingId = buildingId,
+            buildingName = bld.shortTitle,
+            floorNumber = floorNumber,
+            floorLabel = floorLabel,
+            capacityLabel = capacity,
+            category = category,
+            isAvailableNow = isAvailableNow,
+            liveStatusText = if (isAvailableNow) "متاح الآن" else "مشغول بمحاضرة",
+            currentLecturer = lecturer,
+            currentTopic = topic,
             isWheelchairAccessible = true,
-            bleBeaconId = "BLE-ENG-402A",
-            uwbPrecisionMeters = 0.35f,
-            radarAzimuthDeg = 318f,
-            specialtyKeywords = listOf("402", "مؤتمرات", "صالح الفهد", "هندسة", "ندوات"),
-            steps = listOf(
-                NavigationStep(
-                    stepIndex = 1,
-                    stage = StepStage.EXTERIOR,
-                    title = "البوابة الشرقية لمبنى الهندسة",
-                    instruction = "الوصول إلى البوابة الشرقية لمبنى الهندسة والعلوم التطبيقية (مسافة 35م)",
-                    voiceGuidanceArabic = "ابدأ السير للأمام لمسافة خمسة وثلاثين متراً نحو البوابة الشرقية لمبنى الهندسة رقم واحد.",
-                    distanceMeters = 35,
-                    landmarkIconType = "GATE",
-                    targetTurnAngle = 0f,
-                    sideDoorsInSegment = listOf("GATE-E1", "#101", "#102")
-                ),
-                NavigationStep(
-                    stepIndex = 2,
-                    stage = StepStage.VERTICAL,
-                    title = "المصعد البانورامي الرئيسي",
-                    instruction = "ركوب المصعد الكهربائي السريع رقم 1 للصعود إلى الدور الرابع",
-                    voiceGuidanceArabic = "بعد عشرة أمتار، اتجه نحو المصعد البانورامي رقم واحد واصعد إلى الدور الرابع.",
-                    distanceMeters = 15,
-                    landmarkIconType = "ELEVATOR",
-                    targetTurnAngle = -20f,
-                    sideDoorsInSegment = listOf("ELEV-1", "ELEV-2", "STAIRS-A")
-                ),
-                NavigationStep(
-                    stepIndex = 3,
-                    stage = StepStage.CORRIDOR,
-                    title = "ممر المؤتمرات العلوي",
-                    instruction = "السير في الممر الشرقي الفيروزي لمسافة 20م مع تتبع أشعة الليزر الأرضية",
-                    voiceGuidanceArabic = "اسلك الممر الشرقي في الدور الرابع لمسافة عشرين متراً وتابع الأسهم النيونية المتدفقة.",
-                    distanceMeters = 20,
-                    landmarkIconType = "CORRIDOR",
-                    targetTurnAngle = 0f,
-                    sideDoorsInSegment = listOf("#400", "#401", "#402")
-                ),
-                NavigationStep(
-                    stepIndex = 4,
-                    stage = StepStage.ARRIVAL,
-                    title = "الوصول إلى قاعة #402",
-                    instruction = "الوصول إلى قاعة الشيخ صالح الفهد للمؤتمرات #402 على اليسار - نهاية المسار",
-                    voiceGuidanceArabic = "لقد وصلت إلى وجهتك، قاعة الشيخ صالح الفهد للمؤتمرات رقم أربعمئة واثنين على يسارك.",
-                    distanceMeters = 0,
-                    landmarkIconType = "ROOM",
-                    targetTurnAngle = -35f,
-                    sideDoorsInSegment = listOf("#401", "#402")
-                )
-            )
-        ),
-        CampusHall(
-            code = "#208",
-            rawNumber = "208",
-            officialName = "معمل الذكاء الاصطناعي والروبوتات",
-            buildingId = 2,
-            buildingName = "مبنى 2",
-            floorNumber = 2,
-            floorLabel = "الدور الثاني",
-            capacityLabel = "40 محطة",
-            category = HallCategory.TECH_AI,
-            isAvailableNow = false,
-            liveStatusText = "قيد الاستخدام حتى 11:30",
-            currentLecturer = "أ.د. طارق المنصور",
-            currentTopic = "الشبكات العصبية العميقة والروبوتات المستقلة",
-            isWheelchairAccessible = true,
-            bleBeaconId = "BLE-AI-208X",
-            uwbPrecisionMeters = 0.40f,
-            radarAzimuthDeg = 48f,
-            specialtyKeywords = listOf("208", "ذكاء اصطناعي", "روبوتات", "حاسب", "تقنية", "معمل"),
-            steps = listOf(
-                NavigationStep(
-                    stepIndex = 1,
-                    stage = StepStage.EXTERIOR,
-                    title = "البوابة الرئيسية لكلية الحاسبات",
-                    instruction = "الوصول إلى البوابة الشمالية لمبنى الحاسبات والذكاء الاصطناعي (مسافة 30م)",
-                    voiceGuidanceArabic = "اتجه للأمام لمسافة ثلاثين متراً نحو البوابة الشمالية لمبنى الحاسبات والذكاء الاصطناعي.",
-                    distanceMeters = 30,
-                    landmarkIconType = "GATE",
-                    targetTurnAngle = 0f,
-                    sideDoorsInSegment = listOf("GATE-N2", "#G04", "#G05")
-                ),
-                NavigationStep(
-                    stepIndex = 2,
-                    stage = StepStage.VERTICAL,
-                    title = "المصعد الذكي رقم 2",
-                    instruction = "استخدام المصعد الكهربائي رقم 2 للصعود إلى الدور الثاني",
-                    voiceGuidanceArabic = "بعد خمسة عشر متراً، اتجه يميناً نحو المصعد الذكي رقم اثنين للصعود إلى الدور الثاني.",
-                    distanceMeters = 15,
-                    landmarkIconType = "ELEVATOR",
-                    targetTurnAngle = 25f,
-                    sideDoorsInSegment = listOf("ELEV-2", "STAIRS-B")
-                ),
-                NavigationStep(
-                    stepIndex = 3,
-                    stage = StepStage.CORRIDOR,
-                    title = "جناح معامل الذكاء الاصطناعي",
-                    instruction = "السير في ممر المختبرات الأخضر لمسافة 22م باتجاه جناح الروبوتات",
-                    voiceGuidanceArabic = "سر للأمام في جناح معامل الذكاء الاصطناعي لمسافة اثنين وعشرين متراً.",
-                    distanceMeters = 22,
-                    landmarkIconType = "CORRIDOR",
-                    targetTurnAngle = 0f,
-                    sideDoorsInSegment = listOf("#205", "#206", "#207", "#208")
-                ),
-                NavigationStep(
-                    stepIndex = 4,
-                    stage = StepStage.ARRIVAL,
-                    title = "الوصول إلى معمل #208",
-                    instruction = "الوصول إلى معمل الذكاء الاصطناعي والروبوتات #208 على اليمين - نهاية المسار",
-                    voiceGuidanceArabic = "لقد وصلت إلى معمل الذكاء الاصطناعي والروبوتات رقم مئتين وثمانية على يمينك.",
-                    distanceMeters = 0,
-                    landmarkIconType = "ROOM",
-                    targetTurnAngle = 35f,
-                    sideDoorsInSegment = listOf("#207", "#208")
-                )
-            )
-        ),
-        CampusHall(
-            code = "#101",
-            rawNumber = "101",
-            officialName = "مدرج د. أحمد زويل العام",
-            buildingId = 1,
-            buildingName = "مبنى 1",
-            floorNumber = 0,
-            floorLabel = "الدور الأرضي",
-            capacityLabel = "320 مقعداً",
-            category = HallCategory.AUDITORIUMS,
-            isAvailableNow = true,
-            liveStatusText = "متاح الآن (محاضرة 10:00)",
-            currentLecturer = "د. خالد السبيعي",
-            currentTopic = "فيزياء النانو وتطبيقات الطاقة المتجددة",
-            isWheelchairAccessible = true,
-            bleBeaconId = "BLE-ENG-101G",
-            uwbPrecisionMeters = 0.30f,
-            radarAzimuthDeg = 305f,
-            specialtyKeywords = listOf("101", "مدرج", "أحمد زويل", "مدرجات كبرى", "هندسة", "عام"),
-            steps = listOf(
-                NavigationStep(
-                    stepIndex = 1,
-                    stage = StepStage.EXTERIOR,
-                    title = "الساحة المركزية إلى مبنى 1",
-                    instruction = "التقدم عبر الساحة المركزية إلى المدخل الأرضي المجهز بالمنحدرات (مسافة 25م)",
-                    voiceGuidanceArabic = "تقدم عبر الساحة المركزية لمسافة خمسة وعشرين متراً نحو المدخل الأرضي لمبنى الهندسة.",
-                    distanceMeters = 25,
-                    landmarkIconType = "GATE",
-                    targetTurnAngle = 0f,
-                    sideDoorsInSegment = listOf("GATE-M1", "INFO-1")
-                ),
-                NavigationStep(
-                    stepIndex = 2,
-                    stage = StepStage.VERTICAL,
-                    title = "بهو الدور الأرضي المباشر",
-                    instruction = "العبور عبر البهو الأرضي المفتوح دون الحاجة لسلالم أو مصاعد",
-                    voiceGuidanceArabic = "اعبر البهو الأرضي المفتوح مباشرة، المسار مستوٍ ومجهز بالكامل.",
-                    distanceMeters = 12,
-                    landmarkIconType = "CORRIDOR",
-                    targetTurnAngle = 0f,
-                    sideDoorsInSegment = listOf("LOBBY-1", "#100")
-                ),
-                NavigationStep(
-                    stepIndex = 3,
-                    stage = StepStage.CORRIDOR,
-                    title = "ممر المدرجات الكبرى",
-                    instruction = "السير في الممر الغربي العريض لمسافة 18م نحو البوابة المزدوجة للمدرج",
-                    voiceGuidanceArabic = "استمر في السير عبر ممر المدرجات الكبرى لمسافة ثمانية عشر متراً.",
-                    distanceMeters = 18,
-                    landmarkIconType = "CORRIDOR",
-                    targetTurnAngle = -15f,
-                    sideDoorsInSegment = listOf("#100", "#101-A", "#101")
-                ),
-                NavigationStep(
-                    stepIndex = 4,
-                    stage = StepStage.ARRIVAL,
-                    title = "الوصول إلى المدرج #101",
-                    instruction = "الوصول إلى مدرج د. أحمد زويل العام #101 أمامك مباشرة - نهاية المسار",
-                    voiceGuidanceArabic = "وصلت إلى مدرج الدكتور أحمد زويل العام رقم مئة وواحد.",
-                    distanceMeters = 0,
-                    landmarkIconType = "ROOM",
-                    targetTurnAngle = 0f,
-                    sideDoorsInSegment = listOf("#101")
-                )
-            )
-        ),
-        CampusHall(
-            code = "#315",
-            rawNumber = "315",
-            officialName = "مختبر الأمن السيبراني واختبار الاختراق",
-            buildingId = 2,
-            buildingName = "مبنى 2",
-            floorNumber = 3,
-            floorLabel = "الدور الثالث",
-            capacityLabel = "35 محطة",
-            category = HallCategory.TECH_AI,
-            isAvailableNow = true,
-            liveStatusText = "متاح الآن",
-            currentLecturer = "د. فهد العتيبي",
-            currentTopic = "تحليل الثغرات والدفاع السيبراني المتقدم",
-            isWheelchairAccessible = true,
-            bleBeaconId = "BLE-SEC-315C",
-            uwbPrecisionMeters = 0.45f,
-            radarAzimuthDeg = 56f,
-            specialtyKeywords = listOf("315", "أمن سيبراني", "اختبار الاختراق", "حاسب", "تقنية", "مختبر"),
-            steps = listOf(
-                NavigationStep(
-                    stepIndex = 1,
-                    stage = StepStage.EXTERIOR,
-                    title = "البوابة الغربية لمبنى الحاسبات",
-                    instruction = "الوصول إلى البوابة الغربية لمبنى الحاسبات (مسافة 40م)",
-                    voiceGuidanceArabic = "تقدم لمسافة أربعين متراً للوصول إلى البوابة الغربية لمبنى الحاسبات رقم اثنين.",
-                    distanceMeters = 40,
-                    landmarkIconType = "GATE",
-                    targetTurnAngle = 0f,
-                    sideDoorsInSegment = listOf("GATE-W2", "#G01", "#G02")
-                ),
-                NavigationStep(
-                    stepIndex = 2,
-                    stage = StepStage.VERTICAL,
-                    title = "المصعد الكهربائي إلى الدور الثالث",
-                    instruction = "ركوب المصعد الكهربائي إلى الدور الثالث",
-                    voiceGuidanceArabic = "بعد عشرة أمتار، اتجه يساراً نحو المصعد رقم اثنين والصعود للدور الثالث.",
-                    distanceMeters = 10,
-                    landmarkIconType = "ELEVATOR",
-                    targetTurnAngle = -30f,
-                    sideDoorsInSegment = listOf("ELEV-1", "ELEV-2")
-                ),
-                NavigationStep(
-                    stepIndex = 3,
-                    stage = StepStage.CORRIDOR,
-                    title = "الممر الرئيسي - الجناح الشمالي",
-                    instruction = "السير في الجناح الشمالي عبر الممر الرئيسي لمسافة 25م",
-                    voiceGuidanceArabic = "اسلك الجناح الشمالي عبر الممر الرئيسي لمسافة خمسة وعشرين متراً مع تتبع الخط النيوني.",
-                    distanceMeters = 25,
-                    landmarkIconType = "CORRIDOR",
-                    targetTurnAngle = 0f,
-                    sideDoorsInSegment = listOf("#312", "#313", "#314", "#315")
-                ),
-                NavigationStep(
-                    stepIndex = 4,
-                    stage = StepStage.ARRIVAL,
-                    title = "الوصول إلى المختبر #315",
-                    instruction = "الوصول إلى القاعة #315 على اليمين - نهاية المسار",
-                    voiceGuidanceArabic = "وصلت إلى مختبر الأمن السيبراني واختبار الاختراق رقم ثلاثمئة وخمسة عشر على يمينك.",
-                    distanceMeters = 0,
-                    landmarkIconType = "ROOM",
-                    targetTurnAngle = 40f,
-                    sideDoorsInSegment = listOf("#314", "#315")
-                )
-            )
-        ),
-        CampusHall(
-            code = "#204",
-            rawNumber = "204",
-            officialName = "قاعة المحاكاة والأسواق المالية",
-            buildingId = 3,
-            buildingName = "مبنى 3",
-            floorNumber = 2,
-            floorLabel = "الدور الثاني",
-            capacityLabel = "60 مقعداً",
-            category = HallCategory.FINANCE_ADMIN,
-            isAvailableNow = false,
-            liveStatusText = "قيد المحاضرة",
-            currentLecturer = "د. ريم القحطاني",
-            currentTopic = "إدارة المحافظ الاستثمارية والتقنية المالية FinTech",
-            isWheelchairAccessible = true,
-            bleBeaconId = "BLE-FIN-204B",
-            uwbPrecisionMeters = 0.50f,
-            radarAzimuthDeg = 220f,
-            specialtyKeywords = listOf("204", "محاكاة", "أسواق مالية", "مالية", "إدارة", "أعمال", "استثمار"),
-            steps = listOf(
-                NavigationStep(
-                    stepIndex = 1,
-                    stage = StepStage.EXTERIOR,
-                    title = "البوابة الذهبية لكلية الأعمال",
-                    instruction = "الوصول إلى البوابة الرئيسية لمبنى إدارة الأعمال والابتكار (مسافة 32م)",
-                    voiceGuidanceArabic = "اتجه نحو البوابة الذهبية لمبنى كلية إدارة الأعمال رقم ثلاثة لمسافة اثنين وثلاثين متراً.",
-                    distanceMeters = 32,
-                    landmarkIconType = "GATE",
-                    targetTurnAngle = 0f,
-                    sideDoorsInSegment = listOf("GATE-B3", "#104")
-                ),
-                NavigationStep(
-                    stepIndex = 2,
-                    stage = StepStage.VERTICAL,
-                    title = "مصعد جناح الاستثمار",
-                    instruction = "الصعود عبر المصعد الأوسط إلى الدور الثاني (طابق الأسواق المالية)",
-                    voiceGuidanceArabic = "استخدم المصعد الأوسط للصعود إلى الدور الثاني حيث جناح المحاكاة المالية.",
-                    distanceMeters = 14,
-                    landmarkIconType = "ELEVATOR",
-                    targetTurnAngle = 20f,
-                    sideDoorsInSegment = listOf("ELEV-B3", "STAIRS-C")
-                ),
-                NavigationStep(
-                    stepIndex = 3,
-                    stage = StepStage.CORRIDOR,
-                    title = "ممر التداول والمحاكاة",
-                    instruction = "السير في الممر الجنوبي الذهبي لمسافة 18م بمحاذاة شاشات المؤشرات",
-                    voiceGuidanceArabic = "سر في الممر الجنوبي لمسافة ثمانية عشر متراً بمحاذاة شاشات الأسواق المالية.",
-                    distanceMeters = 18,
-                    landmarkIconType = "CORRIDOR",
-                    targetTurnAngle = 0f,
-                    sideDoorsInSegment = listOf("#201", "#202", "#203", "#204")
-                ),
-                NavigationStep(
-                    stepIndex = 4,
-                    stage = StepStage.ARRIVAL,
-                    title = "الوصول إلى قاعة #204",
-                    instruction = "الوصول إلى قاعة المحاكاة والأسواق المالية #204 على اليسار - نهاية المسار",
-                    voiceGuidanceArabic = "وصلت إلى قاعة المحاكاة والأسواق المالية رقم مئتين وأربعة على يسارك.",
-                    distanceMeters = 0,
-                    landmarkIconType = "ROOM",
-                    targetTurnAngle = -35f,
-                    sideDoorsInSegment = listOf("#203", "#204")
-                )
-            )
-        ),
-        CampusHall(
-            code = "#G12",
-            rawNumber = "G12",
-            officialName = "قاعة البحث الرقمي والمخطوطات",
-            buildingId = 4,
-            buildingName = "مبنى 4",
-            floorNumber = 0,
-            floorLabel = "الدور الأرضي",
-            capacityLabel = "80 باحثاً",
-            category = HallCategory.DIGITAL_RESEARCH,
-            isAvailableNow = true,
-            liveStatusText = "متاح الآن للبحث",
-            currentLecturer = "أرشيف البحث الرقمي المفتوح",
-            currentTopic = "قواعد البيانات العالمية وفهرسة المخطوطات النادرة",
-            isWheelchairAccessible = true,
-            bleBeaconId = "BLE-LIB-G12M",
-            uwbPrecisionMeters = 0.35f,
-            radarAzimuthDeg = 140f,
-            specialtyKeywords = listOf("G12", "بحث رقمي", "مخطوطات", "مكتبة", "اطلاع", "دراسة"),
-            steps = listOf(
-                NavigationStep(
-                    stepIndex = 1,
-                    stage = StepStage.EXTERIOR,
-                    title = "بوابة المكتبة الرقمية المركزية",
-                    instruction = "الوصول إلى البوابة الغربية للمكتبة الرقمية المركزية (مسافة 28م)",
-                    voiceGuidanceArabic = "تقدم لمسافة ثمانية وعشرين متراً نحو البوابة الغربية للمكتبة الرقمية المركزية مبنى أربعة.",
-                    distanceMeters = 28,
-                    landmarkIconType = "GATE",
-                    targetTurnAngle = 0f,
-                    sideDoorsInSegment = listOf("GATE-L4", "#G01")
-                ),
-                NavigationStep(
-                    stepIndex = 2,
-                    stage = StepStage.VERTICAL,
-                    title = "الرواق الأرضي الهادئ",
-                    instruction = "الدخول عبر البوابة الزجاجية الذكية في نفس الطابق الأرضي",
-                    voiceGuidanceArabic = "اعبر البوابة الزجاجية الذكية في الدور الأرضي وتابع المسار الأزرق المحيطي.",
-                    distanceMeters = 10,
-                    landmarkIconType = "CORRIDOR",
-                    targetTurnAngle = 0f,
-                    sideDoorsInSegment = listOf("#G08", "#G09")
-                ),
-                NavigationStep(
-                    stepIndex = 3,
-                    stage = StepStage.CORRIDOR,
-                    title = "جناح المخطوطات والأبحاث",
-                    instruction = "السير في ممر الباحثين الهادئ لمسافة 20م نحو جناح المخطوطات",
-                    voiceGuidanceArabic = "سر بهدوء في ممر الباحثين لمسافة عشرين متراً حتى نهاية الجناح الشرقي.",
-                    distanceMeters = 20,
-                    landmarkIconType = "CORRIDOR",
-                    targetTurnAngle = 15f,
-                    sideDoorsInSegment = listOf("#G10", "#G11", "#G12")
-                ),
-                NavigationStep(
-                    stepIndex = 4,
-                    stage = StepStage.ARRIVAL,
-                    title = "الوصول إلى قاعة #G12",
-                    instruction = "الوصول إلى قاعة البحث الرقمي والمخطوطات #G12 على اليمين - نهاية المسار",
-                    voiceGuidanceArabic = "وصلت إلى قاعة البحث الرقمي والمخطوطات جي اثني عشر على يمينك.",
-                    distanceMeters = 0,
-                    landmarkIconType = "ROOM",
-                    targetTurnAngle = 30f,
-                    sideDoorsInSegment = listOf("#G11", "#G12")
-                )
-            )
-        ),
-        CampusHall(
-            code = "#305",
-            rawNumber = "305",
-            officialName = "حاضنة النماذج الأولية وريادة الأعمال",
-            buildingId = 5,
-            buildingName = "مبنى 5",
-            floorNumber = 3,
-            floorLabel = "الدور الثالث",
-            capacityLabel = "45 مبتكراً",
-            category = HallCategory.FINANCE_ADMIN,
-            isAvailableNow = true,
-            liveStatusText = "متاح الآن (مختبر مفتوح)",
-            currentLecturer = "م. سارة الزهراني",
-            currentTopic = "تصنيع النماذج ثلاثية الأبعاد واحتضان الشركات الناشئة",
-            isWheelchairAccessible = true,
-            bleBeaconId = "BLE-INV-305P",
-            uwbPrecisionMeters = 0.38f,
-            radarAzimuthDeg = 15f,
-            specialtyKeywords = listOf("305", "ابتكار", "مشاريع", "ريادة أعمال", "نماذج أولية", "حاضنة"),
-            steps = listOf(
-                NavigationStep(
-                    stepIndex = 1,
-                    stage = StepStage.EXTERIOR,
-                    title = "المدخل المركزي لمركز الابتكار",
-                    instruction = "الوصول إلى البوابة البنفسجية لمركز الابتكار وحاضنة المشاريع (مسافة 22م)",
-                    voiceGuidanceArabic = "تقدم لمسافة اثنين وعشرين متراً نحو المدخل المركزي لمركز الابتكار مبنى خمسة.",
-                    distanceMeters = 22,
-                    landmarkIconType = "GATE",
-                    targetTurnAngle = 0f,
-                    sideDoorsInSegment = listOf("GATE-C5", "#101")
-                ),
-                NavigationStep(
-                    stepIndex = 2,
-                    stage = StepStage.VERTICAL,
-                    title = "المصعد الذكي المركزي",
-                    instruction = "ركوب المصعد الذكي للصعود إلى الدور الثالث",
-                    voiceGuidanceArabic = "اصعد بالمصعد الذكي المركزي إلى الدور الثالث حيث حاضنة المشاريع.",
-                    distanceMeters = 12,
-                    landmarkIconType = "ELEVATOR",
-                    targetTurnAngle = 0f,
-                    sideDoorsInSegment = listOf("ELEV-C5")
-                ),
-                NavigationStep(
-                    stepIndex = 3,
-                    stage = StepStage.CORRIDOR,
-                    title = "ممر صانعات النماذج الأولية",
-                    instruction = "السير في الممر الدائري البنفسجي لمسافة 16م",
-                    voiceGuidanceArabic = "اسلك الممر الدائري في الدور الثالث لمسافة ستة عشر متراً.",
-                    distanceMeters = 16,
-                    landmarkIconType = "CORRIDOR",
-                    targetTurnAngle = 20f,
-                    sideDoorsInSegment = listOf("#303", "#304", "#305")
-                ),
-                NavigationStep(
-                    stepIndex = 4,
-                    stage = StepStage.ARRIVAL,
-                    title = "الوصول إلى حاضنة #305",
-                    instruction = "الوصول إلى حاضنة النماذج الأولية وريادة الأعمال #305 - نهاية المسار",
-                    voiceGuidanceArabic = "وصلت إلى حاضنة النماذج الأولية وريادة الأعمال رقم ثلاثمئة وخمسة.",
-                    distanceMeters = 0,
-                    landmarkIconType = "ROOM",
-                    targetTurnAngle = 0f,
-                    sideDoorsInSegment = listOf("#305")
-                )
-            )
+            bleBeaconId = "BLE-CTE-${buildingId.toString().padStart(2, '0')}-$rawNumber",
+            uwbPrecisionMeters = 0.4f,
+            radarAzimuthDeg = bld.radarAngleDeg,
+            steps = CampusRouteGraph.buildRouteSteps(
+                targetBuildingId = buildingId,
+                targetFloor = floorNumber,
+                targetCode = code,
+                targetName = officialName,
+                sideDoors = sideDoors
+            ),
+            specialtyKeywords = keywords + listOf(rawNumber, officialName, bld.shortTitle)
         )
+    }
+
+    val halls: List<CampusHall> = listOf(
+        // Building 01
+        hall("121", "قاعة ومكتب 121", 1, 2, HallCategory.CLASSROOMS, true, sideDoors = listOf("121", "122", "123")),
+        hall("122", "قاعة تدريبية 122", 1, 2, HallCategory.CLASSROOMS, false, sideDoors = listOf("121", "122", "123")),
+        hall("123", "قاعة ومكتب 123", 1, 2, HallCategory.CLASSROOMS, true, sideDoors = listOf("122", "123", "124")),
+        hall("124", "معمل سيسكو (Cisco Networking Academy Lab)", 1, 2, HallCategory.LABS, true, "م. خالد الحربي", "CCNA Routing & Switching", "24 متدرباً", listOf("123", "124", "125"), listOf("سيسكو", "شبكات", "Cisco")),
+        hall("125", "معمل سيسكو 125", 1, 2, HallCategory.LABS, false, sideDoors = listOf("124", "125", "126"), keywords = listOf("سيسكو", "Cisco")),
+        hall("126", "قاعة ومعمل سيسكو 126", 1, 2, HallCategory.LABS, true, sideDoors = listOf("125", "126", "127"), keywords = listOf("سيسكو", "Cisco")),
+        hall("127", "معمل الوسائط المتعددة (Multimedia Lab)", 1, 2, HallCategory.LABS, true, sideDoors = listOf("126", "127", "128"), keywords = listOf("وسائط", "Multimedia")),
+        hall("128", "معمل الشبكات (Networks Lab)", 1, 2, HallCategory.LABS, false, sideDoors = listOf("127", "128", "129"), keywords = listOf("شبكات", "Networks")),
+        hall("129", "مكتب إداري 129", 1, 2, HallCategory.SERVICES, true, sideDoors = listOf("128", "129"), capacity = "مكتب إداري"),
+
+        // Building 02
+        hall("200", "الصحة والسلامة المهنية (Health & Occupational Safety)", 2, 0, HallCategory.SERVICES, true, "م. فهد السلمي", "السلامة المهنية والطوارئ", "مكتب خدمات", listOf("200"), listOf("سلامة", "صحة", "Safety"), codeOverride = "السلامة المهنية"),
+        hall("221", "معمل الشبكات (Networks Lab)", 2, 2, HallCategory.LABS, true, sideDoors = listOf("221", "222"), keywords = listOf("شبكات", "Networks")),
+        hall("222", "قسم تقنية المعلومات (Information Technology Dept)", 2, 2, HallCategory.SERVICES, true, sideDoors = listOf("221", "222", "223"), capacity = "قسم إداري", keywords = listOf("تقنية المعلومات", "IT")),
+        hall("223", "قاعة ومكتب عند مخرج الجسر 223", 2, 2, HallCategory.CLASSROOMS, false, sideDoors = listOf("222", "223", "224")),
+        hall("224", "قاعة ومكتب عند مخرج الجسر 224", 2, 2, HallCategory.CLASSROOMS, true, sideDoors = listOf("223", "224")),
+        hall("227", "قاعة تدريبية 227", 2, 2, HallCategory.CLASSROOMS, true, sideDoors = listOf("227", "228", "229")),
+        hall("228", "قاعة تدريبية 228", 2, 2, HallCategory.CLASSROOMS, false, sideDoors = listOf("227", "228", "229")),
+        hall("229", "قاعة تدريبية 229", 2, 2, HallCategory.CLASSROOMS, true, sideDoors = listOf("227", "228", "229")),
+
+        // Building 03
+        hall("301", "معمل الشبكات (Networks Lab)", 3, 0, HallCategory.LABS, true, sideDoors = listOf("301", "302", "304"), keywords = listOf("شبكات", "Networks")),
+        hall("302", "معمل حاسب (Computer Lab)", 3, 0, HallCategory.LABS, false, sideDoors = listOf("301", "302", "304"), keywords = listOf("حاسب", "Computer")),
+        hall("304", "معمل أنظمة التشغيل (Operating Systems Lab)", 3, 0, HallCategory.LABS, true, sideDoors = listOf("301", "302", "304"), keywords = listOf("أنظمة التشغيل", "OS")),
+        hall("SBC", "المركز السعودي البريطاني (SBC)", 3, 0, HallCategory.SERVICES, true, sideDoors = listOf("304", "SBC"), capacity = "مركز لغات", keywords = listOf("SBC", "انجليزي", "البريطاني"), codeOverride = "SBC"),
+        hall("321", "قاعة تدريبية 321", 3, 2, HallCategory.CLASSROOMS, true, sideDoors = listOf("321", "322", "323")),
+        hall("322", "قاعة تدريبية 322", 3, 2, HallCategory.CLASSROOMS, false, sideDoors = listOf("321", "322", "323")),
+        hall("323", "قاعة تدريبية 323", 3, 2, HallCategory.CLASSROOMS, true, sideDoors = listOf("322", "323", "324")),
+        hall("324", "قاعة تدريبية 324", 3, 2, HallCategory.CLASSROOMS, true, sideDoors = listOf("323", "324", "325")),
+        hall("325", "قاعة تدريبية 325", 3, 2, HallCategory.CLASSROOMS, false, sideDoors = listOf("324", "325", "327")),
+        hall("327", "معمل الاتصالات الضوئية (Optical Communications Lab)", 3, 2, HallCategory.LABS, true, sideDoors = listOf("325", "327", "328"), keywords = listOf("ضوئية", "Optical", "ألياف")),
+        hall("328", "قاعة ومعمل 328", 3, 2, HallCategory.LABS, true, sideDoors = listOf("327", "328", "329")),
+        hall("329", "قاعة ومعمل 329", 3, 2, HallCategory.CLASSROOMS, false, sideDoors = listOf("328", "329", "330")),
+        hall("330", "قاعة ومعمل 330", 3, 2, HallCategory.CLASSROOMS, true, sideDoors = listOf("329", "330", "331")),
+        hall("331", "قاعة ومعمل 331", 3, 2, HallCategory.CLASSROOMS, true, sideDoors = listOf("330", "331")),
+
+        // Building 04
+        hall("401", "قاعة ومكتب 401", 4, 0, HallCategory.CLASSROOMS, true, sideDoors = listOf("401", "402", "403")),
+        hall("402", "ورشة الحاسب (Computer Workshop)", 4, 0, HallCategory.LABS, true, sideDoors = listOf("401", "402", "403"), keywords = listOf("ورشة", "حاسب")),
+        hall("403", "معمل حاسب 403", 4, 0, HallCategory.LABS, false, sideDoors = listOf("402", "403", "404")),
+        hall("404", "معمل أنظمة تشغيل الحاسبات (PC OS Lab)", 4, 0, HallCategory.LABS, true, sideDoors = listOf("403", "404", "405")),
+        hall("405", "قاعة ومعمل 405", 4, 0, HallCategory.CLASSROOMS, true, sideDoors = listOf("404", "405")),
+        hall("421", "قاعة تدريبية 421", 4, 2, HallCategory.CLASSROOMS, true, sideDoors = listOf("421", "422", "423")),
+        hall("422", "قاعة تدريبية 422", 4, 2, HallCategory.CLASSROOMS, false, sideDoors = listOf("421", "422", "423")),
+        hall("423", "قاعة تدريبية 423", 4, 2, HallCategory.CLASSROOMS, true, sideDoors = listOf("422", "423", "424")),
+        hall("424", "قاعة تدريبية 424", 4, 2, HallCategory.CLASSROOMS, true, sideDoors = listOf("423", "424", "425")),
+        hall("425", "قاعة تدريبية 425", 4, 2, HallCategory.CLASSROOMS, false, sideDoors = listOf("424", "425", "426")),
+        hall("426", "مكتب مدربين 426", 4, 2, HallCategory.SERVICES, true, sideDoors = listOf("425", "426", "427"), capacity = "مكتب مدربين"),
+        hall("427", "معمل تجميع الحاسب (PC Assembly Lab)", 4, 2, HallCategory.LABS, true, sideDoors = listOf("426", "427", "428"), keywords = listOf("تجميع", "هاردوير", "Assembly")),
+        hall("428", "قاعة ومعمل 428", 4, 2, HallCategory.CLASSROOMS, true, sideDoors = listOf("427", "428", "429")),
+        hall("429", "قاعة ومعمل 429", 4, 2, HallCategory.CLASSROOMS, false, sideDoors = listOf("428", "429", "430")),
+        hall("430", "قاعة ومعمل 430", 4, 2, HallCategory.CLASSROOMS, true, sideDoors = listOf("429", "430", "431")),
+        hall("431", "قاعة ومعمل 431", 4, 2, HallCategory.CLASSROOMS, true, sideDoors = listOf("430", "431")),
+
+        // Building 05
+        hall("501", "قاعة 501", 5, 0, HallCategory.CLASSROOMS, true, sideDoors = listOf("501", "502", "503")),
+        hall("502", "معمل أساسيات الاتصالات (Basics of Communications Lab)", 5, 0, HallCategory.LABS, true, sideDoors = listOf("501", "502", "503"), keywords = listOf("اتصالات", "Communications")),
+        hall("503", "قاعة 503", 5, 0, HallCategory.CLASSROOMS, false, sideDoors = listOf("502", "503", "504")),
+        hall("504", "معمل خطوط النقل والألياف البصرية (Transmission Lines & Fiber Optics)", 5, 0, HallCategory.LABS, true, sideDoors = listOf("503", "504", "505"), keywords = listOf("ألياف", "Fiber", "نقل")),
+        hall("505", "معمل معالجات (Microprocessors Lab)", 5, 0, HallCategory.LABS, true, sideDoors = listOf("504", "505"), keywords = listOf("معالجات", "Microprocessors")),
+        hall("521", "قاعة اتصالات 521", 5, 2, HallCategory.CLASSROOMS, true, sideDoors = listOf("521", "522", "523")),
+        hall("524", "معمل اتصالات 524", 5, 2, HallCategory.LABS, true, sideDoors = listOf("523", "524", "525")),
+        hall("528", "معمل تقنية الاتصالات 528", 5, 2, HallCategory.LABS, false, sideDoors = listOf("527", "528", "529")),
+        hall("532", "قاعة اتصالات 532 (متصلة بمبنى 06)", 5, 2, HallCategory.CLASSROOMS, true, sideDoors = listOf("530", "531", "532")),
+
+        // Building 06
+        hall("601", "معمل الهوائيات وانتشار الموجات (Antenna & Wave Propagation Lab)", 6, 0, HallCategory.LABS, true, sideDoors = listOf("601", "602", "603"), keywords = listOf("هوائيات", "Antenna")),
+        hall("602", "معمل أساسيات الهاتف والمقاسم (Basic Telephony & Switching Lab)", 6, 0, HallCategory.LABS, false, sideDoors = listOf("601", "602", "603")),
+        hall("603", "معمل الدوائر الإلكترونية (Electronic Circuits Lab)", 6, 0, HallCategory.LABS, true, sideDoors = listOf("602", "603", "604")),
+        hall("604", "معمل المايكروويف والأقمار الصناعية (Microwave & Satellite Lab)", 6, 0, HallCategory.LABS, true, sideDoors = listOf("603", "604", "605"), keywords = listOf("مايكروويف", "أقمار")),
+        hall("605", "معمل إلكترونيات 605", 6, 0, HallCategory.LABS, false, sideDoors = listOf("604", "605")),
+        hall("621", "قاعة تدريبية 621", 6, 2, HallCategory.CLASSROOMS, true, sideDoors = listOf("621", "622", "623")),
+        hall("625", "قاعة تدريبية 625", 6, 2, HallCategory.CLASSROOMS, true, sideDoors = listOf("624", "625", "626")),
+        hall("628", "النادي العلمي والتقني (Science & Technology Club)", 6, 2, HallCategory.SERVICES, true, sideDoors = listOf("627", "628", "629"), keywords = listOf("نادي", "علمي", "تقني")),
+        hall("629", "معمل التدرب الإلكتروني (E-Training Lab)", 6, 2, HallCategory.LABS, true, sideDoors = listOf("628", "629", "630"), keywords = listOf("تدرب إلكتروني", "E-Training")),
+        hall("631", "قاعة 631", 6, 2, HallCategory.CLASSROOMS, false, sideDoors = listOf("630", "631")),
+        hall("C2", "التدرب الإلكتروني ومصادر التدريب (ممر الجسر C2)", 6, 2, HallCategory.SERVICES, true, sideDoors = listOf("631", "C2", "721"), keywords = listOf("C2", "مصادر", "جسر"), codeOverride = "#C2"),
+
+        // Building 07
+        hall("701", "قرطاسية ذكرى - خدمات طلابية وطباعة", 7, 0, HallCategory.SERVICES, true, sideDoors = listOf("701", "702"), capacity = "خدمات طلابية", keywords = listOf("قرطاسية", "ذكرى", "طباعة")),
+        hall("702", "ورشة إلكترونيات تأسيسية (Basic Electronics Workshop)", 7, 0, HallCategory.LABS, true, sideDoors = listOf("701", "702", "703")),
+        hall("703", "ورشة تأسيسات (Fundamentals Workshop)", 7, 0, HallCategory.LABS, false, sideDoors = listOf("702", "703", "704")),
+        hall("704", "معمل حاكمات قابلة للبرمجة (PLC Lab)", 7, 0, HallCategory.LABS, true, sideDoors = listOf("703", "704", "705"), keywords = listOf("PLC", "حاكمات")),
+        hall("705", "معمل وقاعة حاسب 705", 7, 0, HallCategory.LABS, true, sideDoors = listOf("704", "705")),
+        hall("721", "قاعة تدريبية 721", 7, 2, HallCategory.CLASSROOMS, true, sideDoors = listOf("721", "722", "723")),
+        hall("725", "قاعة تدريبية 725", 7, 2, HallCategory.CLASSROOMS, false, sideDoors = listOf("724", "725", "726")),
+        hall("728", "معمل عناصر إلكترونية 728", 7, 2, HallCategory.LABS, true, sideDoors = listOf("727", "728", "729")),
+        hall("729", "قاعة 729", 7, 2, HallCategory.CLASSROOMS, true, sideDoors = listOf("728", "729", "730")),
+        hall("730", "ورشة صيانة إلكترونية ومحاكاة (متصلة بمبنى 08)", 7, 2, HallCategory.LABS, true, sideDoors = listOf("729", "730")),
+
+        // Building 08
+        hall("801", "قاعة ومكتب 801", 8, 0, HallCategory.CLASSROOMS, true, sideDoors = listOf("801", "802")),
+        hall("802", "معمل تحكم آلي (Automatic Control Lab)", 8, 0, HallCategory.LABS, true, sideDoors = listOf("801", "802", "803"), keywords = listOf("تحكم آلي", "Control")),
+        hall("803", "معمل تحكم آلي (Multisim & MATLAB)", 8, 0, HallCategory.LABS, false, sideDoors = listOf("802", "803", "804"), keywords = listOf("MATLAB", "Multisim")),
+        hall("804", "معمل إلكترونيات صناعية (Industrial Electronics Lab)", 8, 0, HallCategory.LABS, true, sideDoors = listOf("803", "804", "805")),
+        hall("805", "معمل إلكترونيات 805", 8, 0, HallCategory.LABS, true, sideDoors = listOf("804", "805")),
+        hall("821", "قاعة تدريبية 821", 8, 2, HallCategory.CLASSROOMS, true, sideDoors = listOf("821", "822", "823")),
+        hall("826", "قاعة تدريبية 826", 8, 2, HallCategory.CLASSROOMS, false, sideDoors = listOf("825", "826", "827")),
+        hall("830", "معمل قياسات إلكترونية 830", 8, 2, HallCategory.LABS, true, sideDoors = listOf("829", "830", "831")),
+        hall("831", "معمل هندسة كهربائية 1 (831)", 8, 2, HallCategory.LABS, true, sideDoors = listOf("830", "831", "832")),
+        hall("832", "معمل هندسة كهربائية 2 (832)", 8, 2, HallCategory.LABS, false, sideDoors = listOf("830", "831", "832")),
+
+        // Building 09
+        hall("901", "معمل مشروع (Project Lab)", 9, 0, HallCategory.LABS, true, sideDoors = listOf("901", "902", "903")),
+        hall("902", "قاعة ومعمل 902", 9, 0, HallCategory.CLASSROOMS, false, sideDoors = listOf("901", "902", "903")),
+        hall("904", "قاعة ومعمل 904", 9, 0, HallCategory.CLASSROOMS, true, sideDoors = listOf("903", "904", "905")),
+        hall("921", "قاعة تدريبية 921", 9, 2, HallCategory.CLASSROOMS, true, sideDoors = listOf("921", "922", "923")),
+        hall("925", "قاعة تدريبية 925", 9, 2, HallCategory.CLASSROOMS, true, sideDoors = listOf("924", "925", "926")),
+        hall("928", "رئيس قسم التقنية الإلكترونية 928", 9, 2, HallCategory.SERVICES, true, sideDoors = listOf("927", "928", "929"), capacity = "مكتب رئيس القسم", keywords = listOf("رئيس قسم", "إلكترونية")),
+        hall("929", "قاعة تدريبية 929", 9, 2, HallCategory.CLASSROOMS, false, sideDoors = listOf("928", "929")),
+
+        // Building 10
+        hall("MED", "العيادة الطبية (Medical Clinic)", 10, 0, HallCategory.SERVICES, true, "الكادر الطبي", "الإسعافات الأولية والرعاية", "عيادة", listOf("العيادة", "1001"), listOf("عيادة", "طبية", "Medical"), codeOverride = "العيادة"),
+        hall("CAR", "التنسيق الوظيفي (Career Coordination)", 10, 0, HallCategory.SERVICES, true, sideDoors = listOf("التنسيق", "1002"), capacity = "مكتب خدمات", keywords = listOf("تنسيق وظيفي", "وظائف", "Career"), codeOverride = "التنسيق الوظيفي"),
+        hall("FAB", "معمل التصنيع الرقمي (FAB LAB CTE MAKER)", 10, 0, HallCategory.LABS, true, sideDoors = listOf("FAB LAB", "1003"), keywords = listOf("FAB LAB", "تصنيع رقمي", "3D"), codeOverride = "FAB LAB"),
+        hall("1001", "قاعة ومكتب 1001", 10, 0, HallCategory.CLASSROOMS, true, sideDoors = listOf("1001", "1002", "1003")),
+        hall("1005", "قاعة ومكتب 1005", 10, 0, HallCategory.CLASSROOMS, false, sideDoors = listOf("1004", "1005")),
+        hall("1021", "قاعة تدريبية 1021", 10, 2, HallCategory.CLASSROOMS, true, sideDoors = listOf("1021", "1022", "1023")),
+        hall("1025", "قاعة تدريبية 1025", 10, 2, HallCategory.CLASSROOMS, true, sideDoors = listOf("1024", "1025", "1026")),
+        hall("1028", "معمل المشاريع (Projects Lab)", 10, 2, HallCategory.LABS, true, sideDoors = listOf("1027", "1028", "1029"), keywords = listOf("مشاريع", "Projects")),
+        hall("1029", "قاعة 1029", 10, 2, HallCategory.CLASSROOMS, false, sideDoors = listOf("1028", "1029")),
+
+        // Building 11
+        hall("1101", "قاعة تدريبية 1101", 11, 0, HallCategory.CLASSROOMS, true, sideDoors = listOf("1101", "1102", "1103")),
+        hall("1103", "قاعة تدريبية 1103", 11, 0, HallCategory.CLASSROOMS, false, sideDoors = listOf("1102", "1103", "1104")),
+        hall("1105", "قاعة تدريبية 1105", 11, 0, HallCategory.CLASSROOMS, true, sideDoors = listOf("1104", "1105")),
+        hall("1121", "قاعة تدريبية 1121", 11, 2, HallCategory.CLASSROOMS, true, sideDoors = listOf("1121", "1122", "1123")),
+        hall("1125", "قاعة تدريبية 1125", 11, 2, HallCategory.CLASSROOMS, true, sideDoors = listOf("1124", "1125", "1126")),
+        hall("1129", "قاعة تدريبية ومكتب 1129", 11, 2, HallCategory.CLASSROOMS, false, sideDoors = listOf("1128", "1129")),
+
+        // Building 12
+        hall("REG", "القبول والتسجيل (Admission & Registration)", 12, 0, HallCategory.SERVICES, true, "شؤون المتدربين", "إصدار البطاقات والجداول", "صالة خدمات", listOf("القبول", "1201"), listOf("قبول", "تسجيل", "جداول"), codeOverride = "القبول والتسجيل"),
+        hall("COOP", "التدريب التعاوني (Cooperative Training)", 12, 0, HallCategory.SERVICES, true, sideDoors = listOf("التعاوني", "1201"), capacity = "مكتب خدمات", keywords = listOf("تدريب تعاوني", "تخرج"), codeOverride = "التدريب التعاوني"),
+        hall("1201", "قاعة تدريبية 1201", 12, 0, HallCategory.CLASSROOMS, true, sideDoors = listOf("1201")),
+        hall("1221", "قاعة تدريبية CSE 1221", 12, 2, HallCategory.CLASSROOMS, true, sideDoors = listOf("1221", "1222", "1223")),
+        hall("1223", "قاعة تدريبية CSE 1223", 12, 2, HallCategory.CLASSROOMS, false, sideDoors = listOf("1221", "1222", "1223")),
+        hall("1224", "رئيس قسم تقنية الحاسب وتقنية المعلومات 1224", 12, 2, HallCategory.SERVICES, true, sideDoors = listOf("1223", "1224", "1225"), capacity = "مكتب رئيس القسم", keywords = listOf("رئيس قسم", "حاسب")),
+        hall("1226", "قاعة تدريبية 1226", 12, 2, HallCategory.CLASSROOMS, true, sideDoors = listOf("1225", "1226", "1227")),
+        hall("1227", "معمل إدارة أنظمة الشبكات 1227", 12, 2, HallCategory.LABS, true, sideDoors = listOf("1226", "1227", "1228")),
+        hall("1228", "معمل إدارة أنظمة الشبكات 1228", 12, 2, HallCategory.LABS, false, sideDoors = listOf("1227", "1228", "1229")),
+        hall("1230", "معمل إدارة أنظمة الشبكات 1230 (نحو مبنى 01)", 12, 2, HallCategory.LABS, true, sideDoors = listOf("1228", "1229", "1230")),
+
+        // Central Facilities
+        hall("CAF", "الكافتيريا (Cafeteria) - الساحة المركزية", 13, 0, HallCategory.SERVICES, true, "الخدمات الطلابية", "الوجبات والمشروبات", "120 مقعداً", listOf("الكافتيريا"), listOf("كافتيريا", "مطعم", "Cafeteria"), codeOverride = "الكافتيريا"),
+        hall("CLUB", "نادي الموهبة / الخيال - جسر الكافتيريا العلوي", 13, 2, HallCategory.SERVICES, true, "الأنشطة الطلابية", "الإبداع والموهبة", "قاعة أنشطة", listOf("نادي الموهبة"), listOf("نادي", "موهبة", "خيال"), codeOverride = "نادي الموهبة"),
+        hall("LIB", "المكتبة الرئيسية (Library) - ساحة 06/07", 14, 0, HallCategory.SERVICES, true, "أمين المكتبة", "المراجع والدراسة الهادئة", "80 مقعداً", listOf("المكتبة"), listOf("مكتبة", "كتب", "Library"), codeOverride = "المكتبة")
     )
+
+    fun getWingRenderInfo(hall: CampusHall): WingRenderInfo {
+        val sameWing = halls.filter { it.buildingId == hall.buildingId && it.floorNumber == hall.floorNumber }
+            .map { it.rawNumber }
+        val mid = (sameWing.size + 1) / 2
+        val bridges = when (hall.buildingId) {
+            1 -> listOf("جسر 01 ↔ 02", "جسر 01 ↔ 12")
+            6 -> listOf("جسر 05 ↔ 06", "جسر C2 ↔ 07")
+            7 -> listOf("جسر C2 ↔ 06", "الجسر المزدوج 07 ↔ 08")
+            12 -> listOf("جسر 11 ↔ 12", "جسر 01 ↔ 12")
+            else -> listOf("ممر مبنى ${hall.buildingId.toString().padStart(2, '0')}")
+        }
+        val stair = when (hall.buildingId) {
+            1 -> "الدرج البرجي 3 أدوار"
+            4, 5 -> "درج V المزدوج (04↔05)"
+            6, 7 -> "الدرج الخارجي قرب المكتبة"
+            8, 9 -> "درج V المزدوج (08↔09)"
+            11, 12 -> "درج V المزدوج (11↔12)"
+            else -> "مصعد ودرج المبنى"
+        }
+        return WingRenderInfo(
+            buildingId = hall.buildingId,
+            buildingLabel = hall.buildingName,
+            floorLabel = hall.floorLabel,
+            leftRooms = sameWing.take(mid),
+            rightRooms = sameWing.drop(mid),
+            connectedBridges = bridges,
+            stairLandmark = stair
+        )
+    }
 
     val feasibilityMetrics: List<FeasibilityMetric> = listOf(
         FeasibilityMetric(
             id = "transit_time",
             title = "تحسين زمن العبور (Transit Time Reduction)",
-            subtitle = "تقليص وقت وصول الطلاب الجدد والزوار للقاعات",
+            subtitle = "تقليص وقت وصول المتدربين والزوار للقاعات",
             highlightValue = "-65%",
             description = "أظهرت القياسات الميدانية للنظام تقليل زمن البحث والوصول للقاعات والمختبرات بنسبة تتجاوز 65% مقارنة بالخرائط التقليدية.",
             progressRatio = 0.88f,
@@ -795,9 +555,9 @@ object CampusRepository {
         FeasibilityMetric(
             id = "crowd_flow",
             title = "كفاءة تدفق الحشود (Crowd Flow Balancing)",
-            subtitle = "توزيع ذكي للمسارات والمصاعد وقت الذروة",
+            subtitle = "توزيع ذكي للمسارات والجسور العلوية وقت الذروة",
             highlightValue = "+78%",
-            description = "توجيه الطلاب تلقائياً نحو بوابات ومصاعد بديلة أقل ازدحاماً خلال فترات تبديل المحاضرات كل ساعة.",
+            description = "توجيه المتدربين تلقائياً نحو الجسور العلوية والمصاعد البديلة الأقل ازدحاماً خلال فترات تبديل المحاضرات.",
             progressRatio = 0.78f,
             accentColor = NeonEmerald
         ),
@@ -806,7 +566,7 @@ object CampusRepository {
             title = "مسارات مجهزة لذوي الإعاقة (Accessibility First)",
             subtitle = "تغطية شاملة بالمنحدرات والمصاعد التلقائية",
             highlightValue = "100%",
-            description = "فرز فوري للمسارات المجهزة للكراسي المتحركة (Wheelchair Accessible) وربطها بأقرب المصاعد والأبواب الأوتوماتيكية.",
+            description = "فرز فوري للمسارات المجهزة للكراسي المتحركة وربطها بأقرب المصاعد والأبواب الأوتوماتيكية.",
             progressRatio = 1.0f,
             accentColor = TacticalGold
         ),
@@ -815,7 +575,7 @@ object CampusRepository {
             title = "كفاءة استهلاك الطاقة (Green Campus Metrics)",
             subtitle = "ربط حالة الإشغال اللحظية بأنظمة التكييف والإنارة",
             highlightValue = "-38%",
-            description = "المساهمة في إطفاء وجدولة القاعات غير المستخدمة عبر ربط حالة الإشغال المباشرة (Live Status) بحساسات المباني.",
+            description = "المساهمة في إطفاء وجدولة القاعات غير المستخدمة عبر ربط حالة الإشغال المباشرة بحساسات المباني.",
             progressRatio = 0.74f,
             accentColor = OceanBlue
         )
@@ -839,17 +599,17 @@ object CampusRepository {
             englishSubtitle = "Live AR Navigation Overlay",
             bulletPoints = listOf(
                 "رسم أسهم النيون والمسار ثلاثي الأبعاد مباشرة فوق بث كاميرا الهاتف للممر.",
-                "لافتات رقمية طافية فوق أبواب القاعات تعرض اسم المحاضر وحالة القاعة اللحظية."
+                "لافتات رقمية طافية فوق أبواب القاعات تعرض اسم المدرب وحالة القاعة اللحظية."
             ),
             statusBadge = "متاح في شاشة الملاحة",
             accentColor = NeonEmerald
         ),
         RoadmapMilestone(
             number = "7.3",
-            title = "التكامل مع الجداول الدراسية وأنظمة الجامعة",
+            title = "التكامل مع الجداول الدراسية وأنظمة الكلية",
             englishSubtitle = "SIS / LMS & IoT Occupancy Sensors",
             bulletPoints = listOf(
-                "مزامنة الجدول الأكاديمي وتنبيه الطالب قبل المحاضرة بـ 15 دقيقة مع بدء ملاحة فوري.",
+                "مزامنة الجدول التدريبي وتنبيه المتدرب قبل المحاضرة بـ 15 دقيقة مع بدء ملاحة فوري.",
                 "تحديثات الإشغال اللحظية عبر حساسات إنترنت الأشياء (IoT Occupancy Sensors)."
             ),
             statusBadge = "متصل بالجدول الذكي",
@@ -860,7 +620,7 @@ object CampusRepository {
             title = "المساعد الصوتي التكتيكي باللغة العربية",
             englishSubtitle = "Arabic Voice Guided Navigation & Live AI",
             bulletPoints = listOf(
-                "توجيه صوتي ناطق باللغة العربية الفصحى ينبه الطالب بالمسافات والانعطافات أثناء المشي.",
+                "توجيه صوتي ناطق باللغة العربية الفصحى ينبه المتدرب بالمسافات والانعطافات أثناء المشي.",
                 "تكامل مع محركات Gemini للتفكير العميق والبحث المباشر والمحادثة الصوتية."
             ),
             statusBadge = "مُدمج بالكامل",

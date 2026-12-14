@@ -1,7 +1,11 @@
 package com.example.ui.components
 
+import android.annotation.SuppressLint
 import android.graphics.Paint
 import android.graphics.Typeface
+import android.webkit.JavascriptInterface
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -25,6 +29,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -68,7 +73,9 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import com.example.model.CampusBuilding
 import com.example.model.CampusHall
 import com.example.sensors.CompassTelemetry
@@ -100,11 +107,14 @@ fun Campus3DSceneScreen(
     activeHall: CampusHall,
     compass: CompassTelemetry,
     showIotLiveOverlay: Boolean,
+    showGlbModel: Boolean,
     onlyWheelchairAccessible: Boolean,
     scheduleAlertVisible: Boolean,
     onSelectBuilding: (CampusBuilding) -> Unit,
+    onSelectBuildingByMeshName: (String) -> Unit,
     onSelectFloorFilter: (Int?) -> Unit,
     onToggleIotOverlay: () -> Unit,
+    onToggleGlbModel: () -> Unit,
     onToggleWheelchair: () -> Unit,
     onDismissScheduleAlert: () -> Unit,
     onOpenRadarPopup: () -> Unit,
@@ -162,7 +172,15 @@ fun Campus3DSceneScreen(
         }
     }
 
-    Box(modifier = modifier.fillMaxSize().background(TacticalObsidian)) {
+    val tacticalBg = remember { Color(0xFF0B111A) }
+    Box(modifier = modifier.fillMaxSize().background(tacticalBg)) {
+        if (showGlbModel) {
+            GlbCampusModelWebView(
+                selectedBuilding = selectedBuilding,
+                onBuildingMeshTapped = onSelectBuildingByMeshName,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
         // 1. Native 3D Isometric / Perspective Canvas Engine
         Canvas(
             modifier = Modifier
@@ -170,7 +188,7 @@ fun Campus3DSceneScreen(
                 .pointerInput(Unit) {
                     detectTransformGestures { _, pan, zoom, _ ->
                         cameraYawDeg = (cameraYawDeg - pan.x * 0.35f + 360f) % 360f
-                        cameraPitchDeg = (cameraPitchDeg + pan.y * 0.22f).coerceIn(28f, 75f)
+                        cameraPitchDeg = (cameraPitchDeg + pan.y * 0.22f).coerceIn(5f, 85f)
                         cameraZoom = (cameraZoom * zoom).coerceIn(0.68f, 1.85f)
                     }
                 }
@@ -215,14 +233,8 @@ fun Campus3DSceneScreen(
                 return gx * sinYaw + gz * cosYaw
             }
 
-            // Ambient Deep Cyber Grid Backdrop
-            drawRect(
-                brush = Brush.radialGradient(
-                    colors = listOf(Color(0xFF0E213C), TacticalObsidian),
-                    center = Offset(cx, cy),
-                    radius = w.coerceAtLeast(h) * 0.7f
-                )
-            )
+            // Deep tactical slate/navy backdrop (#0B111A)
+            drawRect(color = Color(0xFF0B111A))
 
             // 3D Ground Coordinate Grid (-1.1 to +1.1)
             val gridSteps = 10
@@ -439,34 +451,44 @@ fun Campus3DSceneScreen(
                     )
                 }
 
-                drawContext.canvas.nativeCanvas.apply {
-                    labelPaint.color = if (isSelected) bld.tacticalColor.toArgb() else android.graphics.Color.WHITE
-                    drawText(
-                        bld.shortTitle,
-                        roofCenter.x,
-                        roofCenter.y - 24f,
-                        labelPaint
-                    )
-                    val subInfo = if (showIotLiveOverlay) {
-                        "${bld.floorsCount} طوابق • إشغال ${bld.crowdLoadPercent}%"
-                    } else {
-                        "${bld.floorsCount} طوابق • ${bld.entrancesCount} مداخل"
+                // Distance-based visibility & scaling on 3D floating labels to prevent overlap
+                val showLabel = isSelected || cameraZoom >= 0.92f || bld.id % 2 == 1
+                if (showLabel) {
+                    drawContext.canvas.nativeCanvas.apply {
+                        labelPaint.color = if (isSelected) bld.tacticalColor.toArgb() else android.graphics.Color.WHITE
+                        labelPaint.textSize = (24f * cameraZoom).coerceIn(16f, 30f)
+                        drawText(
+                            bld.shortTitle,
+                            roofCenter.x,
+                            roofCenter.y - 22f,
+                            labelPaint
+                        )
+                        if (isSelected || cameraZoom >= 1.08f) {
+                            val subInfo = if (showIotLiveOverlay) {
+                                "${bld.floorsCount} طوابق • إشغال ${bld.crowdLoadPercent}%"
+                            } else {
+                                "${bld.floorsCount} طوابق • ${bld.entrancesCount} مداخل"
+                            }
+                            subLabelPaint.color = bld.tacticalColor.toArgb()
+                            subLabelPaint.textSize = (18f * cameraZoom).coerceIn(13f, 22f)
+                            drawText(
+                                subInfo,
+                                roofCenter.x,
+                                roofCenter.y - 2f,
+                                subLabelPaint
+                            )
+                        }
                     }
-                    subLabelPaint.color = bld.tacticalColor.toArgb()
-                    drawText(
-                        subInfo,
-                        roofCenter.x,
-                        roofCenter.y - 2f,
-                        subLabelPaint
-                    )
                 }
             }
+        }
         }
 
         // 2. Top Tactical HUD Bar (Mini-Radar + Camera/Layer Controls)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .statusBarsPadding()
                 .align(Alignment.TopCenter)
                 .padding(horizontal = 12.dp, vertical = 8.dp)
         ) {
@@ -570,18 +592,22 @@ fun Campus3DSceneScreen(
                 )
                 val floorOptions = listOf(
                     null to "كل الطوابق",
-                    0 to "الأرضي G",
-                    1 to "الأول 1",
-                    2 to "الثاني 2",
-                    3 to "الثالث 3",
-                    4 to "الرابع 4"
+                    0 to "الأرضي 0",
+                    2 to "العلوي 2"
                 )
                 floorOptions.forEach { (floorVal, label) ->
                     val selected = selectedFloorFilter == floorVal
                     FilterChip(
                         selected = selected,
                         onClick = { onSelectFloorFilter(floorVal) },
-                        label = { Text(label, style = MaterialTheme.typography.bodyMedium) },
+                        label = {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = NeonCyan.copy(alpha = 0.25f),
                             selectedLabelColor = NeonCyan,
@@ -590,7 +616,39 @@ fun Campus3DSceneScreen(
                         )
                     )
                 }
+            }
 
+            Spacer(modifier = Modifier.height(6.dp))
+
+            // Floating 3D Toggle Chips with Semi-Transparent Dark Pill Backdrop
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .horizontalScroll(rememberScrollState())
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color.Black.copy(alpha = 0.72f))
+                    .border(1.dp, NeonCyan.copy(alpha = 0.35f), RoundedCornerShape(999.dp))
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+            ) {
+                FilterChip(
+                    selected = showIotLiveOverlay,
+                    onClick = onToggleIotOverlay,
+                    label = {
+                        Text(
+                            text = "مؤشرات IoT",
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = NeonEmerald.copy(alpha = 0.28f),
+                        selectedLabelColor = NeonEmerald,
+                        containerColor = Color.Transparent,
+                        labelColor = TacticalTextPrimary
+                    )
+                )
                 FilterChip(
                     selected = onlyWheelchairAccessible,
                     onClick = onToggleWheelchair,
@@ -601,12 +659,37 @@ fun Campus3DSceneScreen(
                             modifier = Modifier.size(16.dp)
                         )
                     },
-                    label = { Text("ذوي الإعاقة", style = MaterialTheme.typography.bodyMedium) },
+                    label = {
+                        Text(
+                            text = "مسارات الكراسي",
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    },
                     colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = TacticalGold.copy(alpha = 0.25f),
+                        selectedContainerColor = TacticalGold.copy(alpha = 0.28f),
                         selectedLabelColor = TacticalGold,
-                        containerColor = TacticalCardSurface,
-                        labelColor = TacticalTextSecondary
+                        containerColor = Color.Transparent,
+                        labelColor = TacticalTextPrimary
+                    )
+                )
+                FilterChip(
+                    selected = showGlbModel,
+                    onClick = onToggleGlbModel,
+                    label = {
+                        Text(
+                            text = "نموذج GLB الحقيقي",
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = NeonCyan.copy(alpha = 0.28f),
+                        selectedLabelColor = NeonCyan,
+                        containerColor = Color.Transparent,
+                        labelColor = TacticalTextPrimary
                     )
                 )
             }
@@ -614,7 +697,7 @@ fun Campus3DSceneScreen(
             // Smart Academic Schedule Sync Notification (Section 7.3 SIS/LMS Integration)
             if (scheduleAlertVisible) {
                 Spacer(modifier = Modifier.height(6.dp))
-                val hall208 = halls.find { it.code == "#208" } ?: activeHall
+                val hall208 = halls.find { it.rawNumber == "221" } ?: activeHall
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = TacticalCardSurface.copy(alpha = 0.95f),
@@ -822,4 +905,98 @@ fun Campus3DSceneScreen(
             }
         }
     }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun GlbCampusModelWebView(
+    selectedBuilding: CampusBuilding,
+    onBuildingMeshTapped: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val html = remember {
+        """
+        <!DOCTYPE html>
+        <html>
+        <head>
+          <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+          <script type="module" src="https://ajax.googleapis.com/ajax/libs/model-viewer/3.5.0/model-viewer.min.js"></script>
+          <style>
+            html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #0B111A; overflow: hidden; }
+            model-viewer { width: 100%; height: 100%; background-color: #0B111A; --poster-color: #0B111A; }
+          </style>
+        </head>
+        <body>
+          <model-viewer id="mv"
+            src="file:///android_asset/college_campus.glb"
+            camera-controls
+            touch-action="pan-y"
+            min-camera-orbit="auto 5deg auto"
+            max-camera-orbit="auto 85deg auto"
+            camera-orbit="35deg 58deg 135m"
+            exposure="0.72"
+            shadow-intensity="0.85"
+            environment-intensity="0.55"
+            tone-mapping="neutral">
+          </model-viewer>
+          <script>
+            const mv = document.getElementById('mv');
+            // Building 3D XZ bounds (Y-up in glTF: Blender Y -> -Z in glTF)
+            const boxes = [
+              { name: 'Building_06', x: -18, z: -50 },
+              { name: 'Building_05', x: -18, z: -30 },
+              { name: 'Building_04', x: -18, z: -10 },
+              { name: 'Building_03', x: -18, z:  10 },
+              { name: 'Building_02', x: -18, z:  30 },
+              { name: 'Building_01', x: -18, z:  50 },
+              { name: 'Building_07', x:  18, z: -50 },
+              { name: 'Building_08', x:  18, z: -30 },
+              { name: 'Building_09', x:  18, z: -10 },
+              { name: 'Building_10', x:  18, z:  10 },
+              { name: 'Building_11', x:  18, z:  30 },
+              { name: 'Building_12', x:  18, z:  50 },
+              { name: 'Library',     x:   0, z: -50 },
+              { name: 'Cafeteria',   x:   0, z:   8 }
+            ];
+            mv.addEventListener('click', (ev) => {
+              const hit = mv.positionAndNormalFromPoint(ev.clientX, ev.clientY);
+              if (!hit) return;
+              const p = hit.position;
+              let best = null, bestD = 1e9;
+              for (const b of boxes) {
+                const d = Math.hypot(p.x - b.x, p.z - b.z);
+                if (d < bestD && d < 12.0) { bestD = d; best = b.name; }
+              }
+              if (best && window.WajehniBridge) {
+                window.WajehniBridge.onBuildingTapped(best);
+              }
+            });
+          </script>
+        </body>
+        </html>
+        """.trimIndent()
+    }
+
+    AndroidView(
+        modifier = modifier,
+        factory = { context ->
+            WebView(context).apply {
+                settings.javaScriptEnabled = true
+                settings.allowFileAccess = true
+                settings.allowFileAccessFromFileURLs = true
+                settings.allowUniversalAccessFromFileURLs = true
+                webViewClient = WebViewClient()
+                addJavascriptInterface(
+                    object {
+                        @JavascriptInterface
+                        fun onBuildingTapped(meshName: String) {
+                            post { onBuildingMeshTapped(meshName) }
+                        }
+                    },
+                    "WajehniBridge"
+                )
+                loadDataWithBaseURL("file:///android_asset/", html, "text/html", "UTF-8", null)
+            }
+        }
+    )
 }
