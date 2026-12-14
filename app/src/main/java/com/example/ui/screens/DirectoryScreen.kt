@@ -141,7 +141,7 @@ fun DirectoryScreen(
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "5 مبانٍ رئيسية • المسارات التفصيلية من البوابة إلى المقعد • حالة الإشغال اللحظية IoT",
+                            text = "12 مبنى رئيساً • المسارات التفصيلية من البوابة إلى القاعة • حالة الإشغال اللحظية",
                             style = MaterialTheme.typography.bodyMedium,
                             color = NeonCyan
                         )
@@ -157,7 +157,7 @@ fun DirectoryScreen(
                 onValueChange = onSearchQueryChange,
                 placeholder = {
                     Text(
-                        text = "ابحث بالرقم (مثل 402، 315) أو التخصص (ذكاء اصطناعي، أمن سيبراني)...",
+                        text = "ابحث بالرقم (مثل 124، 301، 1028) أو الخدمة (سيسكو، العيادة، FAB Lab، SBC)...",
                         style = MaterialTheme.typography.bodyMedium,
                         color = TacticalTextSecondary
                     )

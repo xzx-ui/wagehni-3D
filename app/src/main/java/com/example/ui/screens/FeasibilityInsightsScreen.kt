@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,9 +15,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -63,9 +66,10 @@ fun FeasibilityInsightsScreen(
         modifier = modifier
             .fillMaxSize()
             .background(TacticalObsidian)
+            .statusBarsPadding()
             .testTag("feasibility_insights_screen"),
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         // Section 6 Header: Strategic Feasibility & Operational Telemetry
         item {
@@ -189,7 +193,7 @@ fun FeasibilityInsightsScreen(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "مؤشرات الحرم الأخضر وتوازن الحشود في المباني الـ 5",
+                            text = "مؤشرات الحرم الأخضر وتوازن الحشود في المباني الـ 12",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = TacticalTextPrimary
@@ -230,20 +234,26 @@ fun FeasibilityInsightsScreen(
                     Spacer(modifier = Modifier.height(8.dp))
 
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceEvenly
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        buildings.forEach { bld ->
+                        buildings.filter { it.id <= 12 }.forEach { bld ->
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Text(
-                                    text = "مبنى ${bld.id}",
+                                    text = bld.shortTitle,
                                     style = MaterialTheme.typography.labelLarge,
-                                    color = bld.tacticalColor
+                                    color = bld.tacticalColor,
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                                 Text(
                                     text = "وفر ${bld.energySavingPercent}%",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = NeonEmerald
+                                    color = NeonEmerald,
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
                         }

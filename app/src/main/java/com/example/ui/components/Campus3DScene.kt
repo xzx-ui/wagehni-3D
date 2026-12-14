@@ -452,8 +452,8 @@ fun Campus3DSceneScreen(
                     )
                 }
 
-                // Distance-based visibility & scaling on 3D floating labels to prevent overlap
-                val showLabel = isSelected || cameraZoom >= 0.92f || bld.id % 2 == 1
+                // Distance-based & pitch-based visibility/scaling on 3D floating labels to eliminate overlap
+                val showLabel = isSelected || (cameraZoom >= 0.96f && cameraPitchDeg >= 22f)
                 if (showLabel) {
                     drawContext.canvas.nativeCanvas.apply {
                         labelPaint.color = if (isSelected) bld.tacticalColor.toArgb() else android.graphics.Color.WHITE
@@ -712,7 +712,7 @@ fun Campus3DSceneScreen(
             // Smart Academic Schedule Sync Notification (Section 7.3 SIS/LMS Integration)
             if (scheduleAlertVisible) {
                 Spacer(modifier = Modifier.height(6.dp))
-                val hall208 = halls.find { it.rawNumber == "221" } ?: activeHall
+                val hall124 = halls.find { it.rawNumber == "124" } ?: activeHall
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = TacticalCardSurface.copy(alpha = 0.95f),
@@ -721,7 +721,7 @@ fun Campus3DSceneScreen(
                         .border(1.dp, TacticalGold.copy(alpha = 0.7f), RoundedCornerShape(14.dp))
                         .clickable {
                             onDismissScheduleAlert()
-                            onLaunchAerialDrop(hall208)
+                            onLaunchAerialDrop(hall124)
                         }
                         .testTag("sis_schedule_alert_banner")
                 ) {
@@ -742,7 +742,7 @@ fun Campus3DSceneScreen(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "مزامنة الجدول الأكاديمي: محاضرتك القادمة في #208 بعد 15 دقيقة - اضغط هنا لبدء الملاحة",
+                                text = "مزامنة الجدول التدريبي: محاضرتك القادمة في قاعة 124 - معمل سيسكو بعد 15 دقيقة - اضغط للانطلاق",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = TacticalTextPrimary,
                                 fontWeight = FontWeight.Bold
@@ -966,23 +966,23 @@ private fun GlbCampusModelWebView(
             scene.background = new THREE.Color(0x0B111A);
 
             const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 500);
-            camera.position.set(62, 58, 95);
+            camera.position.set(7.8, 7.2, 11.8);
 
             const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
             renderer.setSize(window.innerWidth, window.innerHeight);
             renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
             renderer.toneMapping = THREE.ACESFilmicToneMapping;
-            renderer.toneMappingExposure = 0.92;
+            renderer.toneMappingExposure = 0.95;
             document.body.appendChild(renderer.domElement);
 
             // Calibrated Ambient + Hemisphere + Directional Lighting (no blown-out highlights)
-            const hemi = new THREE.HemisphereLight(0xdbeafe, 0x263244, 0.85);
+            const hemi = new THREE.HemisphereLight(0xdbeafe, 0x263244, 0.90);
             scene.add(hemi);
             const dir = new THREE.DirectionalLight(0xfff5e6, 1.35);
-            dir.position.set(60, 95, 50);
+            dir.position.set(12, 22, 14);
             scene.add(dir);
-            const fill = new THREE.DirectionalLight(0x88ccff, 0.45);
-            fill.position.set(-55, 40, -60);
+            const fill = new THREE.DirectionalLight(0x88ccff, 0.48);
+            fill.position.set(-14, 10, -12);
             scene.add(fill);
 
             const controls = new OrbitControls(camera, renderer.domElement);
@@ -990,9 +990,10 @@ private fun GlbCampusModelWebView(
             controls.dampingFactor = 0.08;
             controls.minPolarAngle = THREE.MathUtils.degToRad(5);
             controls.maxPolarAngle = THREE.MathUtils.degToRad(85);
-            controls.minDistance = 24;
-            controls.maxDistance = 260;
-            controls.target.set(0, 4, 0);
+            controls.minDistance = 4.0;
+            controls.maxDistance = 30.0;
+            // Shift target slightly downward so campus sits centered in upper viewport above bottom sheet
+            controls.target.set(0, -0.9, 0);
 
             const selectableMeshes = [];
             const loader = new GLTFLoader();
@@ -1000,6 +1001,15 @@ private fun GlbCampusModelWebView(
               'https://wajehni.local/college_campus.glb',
               (gltf) => {
                 const root = gltf.scene;
+                // Auto-center at (0,0,0) and normalize scale (12 / maxExtent)
+                const box = new THREE.Box3().setFromObject(root);
+                const center = box.getCenter(new THREE.Vector3());
+                const size = box.getSize(new THREE.Vector3());
+                const maxExtent = Math.max(size.x, size.y, size.z) || 1.0;
+                const scale = 12.0 / maxExtent;
+                root.scale.setScalar(scale);
+                root.position.set(-center.x * scale, -box.min.y * scale, -center.z * scale);
+
                 root.traverse((obj) => {
                   if (obj.isMesh) {
                     const n = obj.name || (obj.parent ? obj.parent.name : '');

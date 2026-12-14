@@ -615,9 +615,12 @@ private fun DrawScope.drawArchitecturalScene(
     val concreteSand = Color(0xFFD4C4AA)
     val concreteShadow = Color(0xFF9F917A)
     val paverGrey = Color(0xFF8B9094)
-    val interiorCream = Color(0xFFDFD6C3)
-    val dadoTile = Color(0xFFC9C2B2)
-    val doorGrey = Color(0xFFA7B0B8)
+    val interiorCream = Color(0xFFEAE3D5)
+    val ciscoBlue = Color(0xFF1E5AA8)
+    val dadoTile = Color(0xFFC8BFB0)
+    val acousticCeiling = Color(0xFFF2EFE9)
+    val speckledFloor = Color(0xFFC4C0B8)
+    val doorGrey = Color(0xFFB4BCC4)
     val glassBlue = Color(0xFF4A6070)
 
     val backHalfW = w * 0.14f
@@ -734,23 +737,49 @@ private fun DrawScope.drawArchitecturalScene(
         }
 
         else -> {
-            // Rich Interior Corridor (Cream walls, ceramic dado, acoustic ceiling lights, recessed doors)
+            // Smooth Painted Off-White / Warm Cream Plaster Interior (#EAE3D5) — NEVER Pink Brick Indoors!
+            val wallTone = if (activeHall.buildingId == 1 && activeHall.floorNumber == 2) ciscoBlue else interiorCream
             val ceiling = Path().apply { moveTo(0f, 0f); lineTo(w, 0f); lineTo(bR, bT); lineTo(bL, bT); close() }
             val floor = Path().apply { moveTo(0f, h); lineTo(w, h); lineTo(bR, bB); lineTo(bL, bB); close() }
             val leftWall = Path().apply { moveTo(0f, 0f); lineTo(bL, bT); lineTo(bL, bB); lineTo(0f, h); close() }
             val rightWall = Path().apply { moveTo(w, 0f); lineTo(bR, bT); lineTo(bR, bB); lineTo(w, h); close() }
-            drawPath(ceiling, Color(0xFFECEAE4))
-            drawPath(floor, Color(0xFFDAD7CE))
-            drawPath(leftWall, interiorCream)
-            drawPath(rightWall, interiorCream)
+            drawPath(ceiling, acousticCeiling)
+            drawPath(floor, speckledFloor)
+            drawPath(leftWall, wallTone)
+            drawPath(rightWall, wallTone)
 
-            // Ceramic dado lower wall strip
-            val leftDado = Path().apply { moveTo(0f, h * 0.58f); lineTo(bL, bT + (bB - bT) * 0.58f); lineTo(bL, bB); lineTo(0f, h); close() }
-            val rightDado = Path().apply { moveTo(w, h * 0.58f); lineTo(bR, bT + (bB - bT) * 0.58f); lineTo(bR, bB); lineTo(w, h); close() }
+            // Subtle lower dado/baseboard trim (#C8BFB0)
+            val leftDado = Path().apply { moveTo(0f, h * 0.62f); lineTo(bL, bT + (bB - bT) * 0.62f); lineTo(bL, bB); lineTo(0f, h); close() }
+            val rightDado = Path().apply { moveTo(w, h * 0.62f); lineTo(bR, bT + (bB - bT) * 0.62f); lineTo(bR, bB); lineTo(w, h); close() }
             drawPath(leftDado, dadoTile)
             drawPath(rightDado, dadoTile)
 
-            // Suspended Ceiling Beams & Fluorescent Panels + Recessed Classroom Doors with Room Plaques
+            // CLOSED END WALL OF CORRIDOR (eliminates empty black void at end of hallway!)
+            drawRect(wallTone, Offset(bL, bT), Size(bR - bL, bB - bT))
+            drawRect(dadoTile, Offset(bL, bT + (bB - bT) * 0.62f), Size(bR - bL, (bB - bT) * 0.38f))
+            drawRect(Color(0xFF9E9689), Offset(bL, bT), Size(bR - bL, bB - bT), style = Stroke(width = 2f))
+
+            // Recessed Target Doorway on End Wall + Destination Plaque Mounted Directly Above Door Frame
+            val endDoorW = (bR - bL) * 0.34f
+            val endDoorH = (bB - bT) * 0.66f
+            val endDoorLeft = vpX - endDoorW * 0.5f
+            val endDoorTop = bB - endDoorH
+            drawRect(Color(0xFF5A6572), Offset(endDoorLeft - 4f, endDoorTop - 4f), Size(endDoorW + 8f, endDoorH + 4f))
+            drawRect(if (step.stage == StepStage.ARRIVAL) NeonEmerald.copy(alpha = 0.85f) else doorGrey, Offset(endDoorLeft, endDoorTop), Size(endDoorW, endDoorH))
+            drawRect(glassBlue, Offset(endDoorLeft + endDoorW * 0.28f, endDoorTop + endDoorH * 0.16f), Size(endDoorW * 0.44f, endDoorH * 0.24f))
+            // Plaque mounted directly on wall above door frame
+            val plaqueW = (bR - bL) * 0.82f
+            val plaqueH = 26f
+            val plaqueTop = (endDoorTop - plaqueH - 6f).coerceAtLeast(bT + 4f)
+            drawRoundRect(Color(0xFF1E293B), Offset(vpX - plaqueW * 0.5f, plaqueTop), Size(plaqueW, plaqueH), CornerRadius(5f, 5f))
+            drawRoundRect(NeonCyan, Offset(vpX - plaqueW * 0.5f, plaqueTop), Size(plaqueW, plaqueH), CornerRadius(5f, 5f), style = Stroke(width = 1.5f))
+            drawContext.canvas.nativeCanvas.apply {
+                signPaint.color = android.graphics.Color.WHITE
+                signPaint.textSize = 14f
+                drawText("${activeHall.code} • ${activeHall.officialName.take(20)}", vpX, plaqueTop + 18f, signPaint)
+            }
+
+            // Acoustic Ceiling Grid + Glowing White Rectangular Fluorescent Lights + Side Recessed Doors
             val doors = step.sideDoorsInSegment.ifEmpty { (wingInfo.leftRooms + wingInfo.rightRooms) }
             for (i in 1..5) {
                 val rawT = ((i / 5.5f) + stepProgress * 0.12f).coerceIn(0.12f, 0.96f)
@@ -760,9 +789,10 @@ private fun DrawScope.drawArchitecturalScene(
                 val sT = bT * (1f - t)
                 val sB = bB + (h - bB) * t
 
-                // Ceiling fluorescent light panel
-                val lightW = (sR - sL) * 0.32f
-                drawRect(Color.White.copy(alpha = 0.9f), Offset((sL + sR - lightW) * 0.5f, sT + 3f), Size(lightW, 6f + 6f * t))
+                // Acoustic grid transverse line & glowing white rectangular fluorescent fixture
+                drawLine(Color(0xFFD5D1C8), Offset(sL, sT), Offset(sR, sT), strokeWidth = 1.2f)
+                val lightW = (sR - sL) * 0.34f
+                drawRect(Color.White, Offset((sL + sR - lightW) * 0.5f, sT + 3f), Size(lightW, 7f + 7f * t))
 
                 if (doors.isNotEmpty() && i <= 4) {
                     val doorCode = doors[(i - 1) % doors.size]
@@ -808,7 +838,8 @@ private fun DrawScope.drawGlowingArPathCarpet(
     laserGlow: Float
 ) {
     val bB = vpY + h * 0.10f
-    val targetX = vpX + step.targetTurnAngle * 0.8f
+    // Keep glowing path centered straight down the hallway (x = vpX) until arrival
+    val targetX = vpX
     val carpet = Path().apply {
         moveTo(w * 0.34f, h)
         lineTo(w * 0.66f, h)
