@@ -3,24 +3,26 @@ package com.example.ui.components
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.SurfaceTexture
 import android.graphics.Typeface
+import android.media.MediaPlayer
+import android.view.Surface
+import android.view.TextureView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
-import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -62,6 +64,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -79,24 +83,19 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.example.R
 import com.example.model.CampusBuilding
 import com.example.model.CampusHall
 import com.example.model.CampusRepository
-import com.example.model.HallCategory
 import com.example.model.NavigationStep
 import com.example.model.StepStage
 import com.example.sensors.CompassTelemetry
@@ -109,27 +108,34 @@ import com.example.ui.theme.TacticalObsidian
 import com.example.ui.theme.TacticalTextPrimary
 import com.example.ui.theme.TacticalTextSecondary
 import kotlin.math.roundToInt
-import kotlin.math.sin
 
-private fun resolveRealCampusPhoto(
+private fun resolveRealWalkVideo(
     step: NavigationStep,
     activeHall: CampusHall
-): Int = when {
+): String = when {
     step.stage == StepStage.EXTERIOR -> when (activeHall.buildingId) {
-        10 -> R.drawable.walk_exterior_bldg10
-        7 -> R.drawable.walk_exterior_bldg07
-        1, 2, 11, 12 -> R.drawable.walk_exterior_south
-        else -> R.drawable.walk_exterior_central
+        9, 10, 11 -> "walk_bldg10_ext.mp4"
+        12 -> "walk_bldg12_ground.mp4"
+        else -> "walk_west_spine.mp4"
     }
-    step.stage == StepStage.VERTICAL -> R.drawable.walk_stairs_real
-    step.landmarkIconType == "BRIDGE" -> R.drawable.walk_upper_bridge_vid
-    step.stage == StepStage.ARRIVAL -> {
-        if (activeHall.category == HallCategory.LABS) R.drawable.walk_arrival_lab
-        else R.drawable.walk_hall_bldg07
+    step.stage == StepStage.VERTICAL -> "walk_stairs_bldg10.mp4"
+    step.landmarkIconType == "BRIDGE" -> when {
+        activeHall.buildingId in 6..7 || activeHall.rawNumber.equals("C2", ignoreCase = true) ->
+            "walk_c2_bldg06.mp4"
+        activeHall.buildingId in 8..9 -> "walk_bldg09_upper.mp4"
+        else -> "walk_bldg07_08_upper.mp4"
     }
-    else -> {
-        if (activeHall.buildingId in 6..7) R.drawable.walk_hall_bldg07
-        else R.drawable.walk_corridor_interior
+    else -> when (activeHall.buildingId) {
+        3 -> if (activeHall.floorNumber == 0) "walk_bldg03_ground.mp4" else "walk_bldg09_upper.mp4"
+        4 -> if (activeHall.floorNumber == 0) "walk_bldg04_ground.mp4" else "walk_bldg09_upper.mp4"
+        5 -> if (activeHall.floorNumber == 0) "walk_bldg05_ground.mp4" else "walk_c2_bldg06.mp4"
+        6 -> "walk_c2_bldg06.mp4"
+        7 -> "walk_bldg07_08_upper.mp4"
+        8 -> "walk_bldg08_upper.mp4"
+        9 -> "walk_bldg09_upper.mp4"
+        10 -> if (activeHall.floorNumber == 2) "walk_stairs_bldg10.mp4" else "walk_bldg10_ext.mp4"
+        12 -> if (activeHall.floorNumber == 0) "walk_bldg12_ground.mp4" else "walk_bldg09_upper.mp4"
+        else -> if (activeHall.floorNumber == 2) "walk_bldg09_upper.mp4" else "walk_west_spine.mp4"
     }
 }
 
@@ -163,7 +169,7 @@ fun Indoor3DWalkthroughScene(
     val currentStep = activeHall.steps.getOrElse(currentStepIndex) { activeHall.steps.first() }
     val buildingColor = buildings.find { it.id == activeHall.buildingId }?.tacticalColor ?: NeonCyan
     val wingInfo = remember(activeHall) { CampusRepository.getWingRenderInfo(activeHall) }
-    val realPhotoRes = remember(currentStep, activeHall) { resolveRealCampusPhoto(currentStep, activeHall) }
+    val walkVideoAsset = remember(currentStep, activeHall) { resolveRealWalkVideo(currentStep, activeHall) }
 
     var hasCameraPermission by remember {
         mutableStateOf(
@@ -200,27 +206,6 @@ fun Indoor3DWalkthroughScene(
         ),
         label = "laser_glow"
     )
-    val walkBobPhase by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2.0 * Math.PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 620, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "walk_bob"
-    )
-
-    val smoothZoom by animateFloatAsState(
-        targetValue = 1.14f + stepProgressFraction * 0.20f,
-        animationSpec = tween(durationMillis = 220),
-        label = "walk_zoom"
-    )
-    val smoothPanX by animateFloatAsState(
-        targetValue = (-corridorYawOffset * 2.1f).coerceIn(-160f, 160f),
-        animationSpec = tween(durationMillis = 120),
-        label = "walk_pan"
-    )
-    val walkBobY = if (isContinuousWalkActive) sin(walkBobPhase) * 7f else 0f
 
     val signPaint = remember {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -239,30 +224,15 @@ fun Indoor3DWalkthroughScene(
             .fillMaxSize()
             .background(Color(0xFF0B111A))
     ) {
-        // 1. Live CameraX OR Real Photorealistic Campus Street-View (extracted from actual campus photos/videos!)
+        // 1. Live CameraX OR Real First-Person Campus Walking Video (from verified campus recordings)
         if (liveCameraVisible) {
             LiveCameraArPreview(modifier = Modifier.fillMaxSize())
         } else {
-            Crossfade(
-                targetState = realPhotoRes,
-                animationSpec = tween(durationMillis = 420),
-                label = "streetview_crossfade",
+            RealCampusWalkVideoPlayer(
+                assetFileName = walkVideoAsset,
+                isActiveWalk = isContinuousWalkActive,
                 modifier = Modifier.fillMaxSize()
-            ) { resId ->
-                Image(
-                    painter = painterResource(id = resId),
-                    contentDescription = currentStep.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            scaleX = smoothZoom
-                            scaleY = smoothZoom
-                            translationX = smoothPanX
-                            translationY = walkBobY
-                        }
-                )
-            }
+            )
             // Subtle atmospheric gradient at top & bottom so HUD & glowing floor path read crisply
             Box(
                 modifier = Modifier
@@ -371,7 +341,7 @@ fun Indoor3DWalkthroughScene(
             }
         }
 
-        // 3. Toggleable PIP Real Photo Preview alongside Live AR Camera
+        // 3. Toggleable PIP Real Walking Video Preview alongside Live AR Camera
         if (liveCameraVisible && isSplitArView) {
             Surface(
                 shape = RoundedCornerShape(16.dp),
@@ -383,10 +353,9 @@ fun Indoor3DWalkthroughScene(
                     .border(1.5.dp, NeonCyan.copy(alpha = 0.7f), RoundedCornerShape(16.dp))
                     .clickable { onToggleArCameraMode() }
             ) {
-                Image(
-                    painter = painterResource(id = realPhotoRes),
-                    contentDescription = currentStep.title,
-                    contentScale = ContentScale.Crop,
+                RealCampusWalkVideoPlayer(
+                    assetFileName = walkVideoAsset,
+                    isActiveWalk = isContinuousWalkActive,
                     modifier = Modifier.fillMaxSize()
                 )
             }
@@ -688,6 +657,147 @@ private fun DrawScope.drawGlowingArPathCarpet(
             style = Stroke(width = 4f + 5f * t, cap = StrokeCap.Round)
         )
     }
+}
+
+@Composable
+private fun RealCampusWalkVideoPlayer(
+    assetFileName: String,
+    isActiveWalk: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val playerHolder = remember {
+        object {
+            var mediaPlayer: MediaPlayer? = null
+            var surface: Surface? = null
+            var textureView: TextureView? = null
+            var loadedClip: String? = null
+            var videoWidth: Int = 360
+            var videoHeight: Int = 640
+
+            fun applyCenterCrop(viewWidth: Int, viewHeight: Int) {
+                val tv = textureView ?: return
+                if (viewWidth <= 0 || viewHeight <= 0 || videoWidth <= 0 || videoHeight <= 0) return
+                val viewRatio = viewWidth.toFloat() / viewHeight.toFloat()
+                val videoRatio = videoWidth.toFloat() / videoHeight.toFloat()
+                val scaleX: Float
+                val scaleY: Float
+                if (videoRatio > viewRatio) {
+                    scaleX = videoRatio / viewRatio
+                    scaleY = 1f
+                } else {
+                    scaleX = 1f
+                    scaleY = viewRatio / videoRatio
+                }
+                val matrix = Matrix().apply {
+                    setScale(scaleX, scaleY, viewWidth * 0.5f, viewHeight * 0.5f)
+                }
+                tv.setTransform(matrix)
+            }
+
+            fun loadClip(clipName: String, activeWalk: Boolean) {
+                val surf = surface ?: return
+                if (loadedClip == clipName && mediaPlayer != null) {
+                    updateSpeed(activeWalk)
+                    return
+                }
+                loadedClip = clipName
+                try {
+                    mediaPlayer?.release()
+                } catch (_: Exception) {
+                }
+                mediaPlayer = null
+                try {
+                    val afd = context.assets.openFd("walk_videos/$clipName")
+                    val mp = MediaPlayer().apply {
+                        setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+                        afd.close()
+                        setSurface(surf)
+                        isLooping = true
+                        setVolume(0f, 0f)
+                        setOnVideoSizeChangedListener { _, w, h ->
+                            if (w > 0 && h > 0) {
+                                videoWidth = w
+                                videoHeight = h
+                                textureView?.let { applyCenterCrop(it.width, it.height) }
+                            }
+                        }
+                        setOnPreparedListener { player ->
+                            try {
+                                player.playbackParams = player.playbackParams.setSpeed(if (activeWalk) 1.15f else 0.78f)
+                            } catch (_: Exception) {
+                            }
+                            player.start()
+                        }
+                        prepareAsync()
+                    }
+                    mediaPlayer = mp
+                } catch (_: Exception) {
+                }
+            }
+
+            fun updateSpeed(activeWalk: Boolean) {
+                val mp = mediaPlayer ?: return
+                try {
+                    if (mp.isPlaying) {
+                        mp.playbackParams = mp.playbackParams.setSpeed(if (activeWalk) 1.15f else 0.78f)
+                    }
+                } catch (_: Exception) {
+                }
+            }
+
+            fun releaseAll() {
+                try {
+                    mediaPlayer?.release()
+                } catch (_: Exception) {
+                }
+                mediaPlayer = null
+                try {
+                    surface?.release()
+                } catch (_: Exception) {
+                }
+                surface = null
+                loadedClip = null
+            }
+        }
+    }
+
+    LaunchedEffect(assetFileName, isActiveWalk) {
+        playerHolder.loadClip(assetFileName, isActiveWalk)
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            playerHolder.releaseAll()
+        }
+    }
+
+    AndroidView(
+        modifier = modifier,
+        factory = { ctx ->
+            TextureView(ctx).apply {
+                playerHolder.textureView = this
+                surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                    override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                        playerHolder.surface = Surface(st)
+                        playerHolder.applyCenterCrop(width, height)
+                        playerHolder.loadClip(assetFileName, isActiveWalk)
+                    }
+
+                    override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
+                        playerHolder.applyCenterCrop(width, height)
+                    }
+
+                    override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                        playerHolder.releaseAll()
+                        return true
+                    }
+
+                    override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
+                }
+            }
+        }
+    )
 }
 
 @Composable

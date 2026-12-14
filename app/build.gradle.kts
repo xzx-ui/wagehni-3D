@@ -64,7 +64,7 @@ android {
     buildConfig = true
   }
   androidResources {
-    noCompress += listOf("glb", "gltf", "ktx")
+    noCompress += listOf("glb", "gltf", "ktx", "mp4")
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
   dependenciesInfo {
