@@ -11,13 +11,16 @@ import androidx.camera.core.CameraSelector
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -43,7 +46,6 @@ import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.DirectionsWalk
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
@@ -60,7 +62,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -78,22 +79,26 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.R
 import com.example.model.CampusBuilding
 import com.example.model.CampusHall
 import com.example.model.CampusRepository
+import com.example.model.HallCategory
 import com.example.model.NavigationStep
 import com.example.model.StepStage
-import com.example.model.WingRenderInfo
 import com.example.sensors.CompassTelemetry
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.NeonEmerald
@@ -104,6 +109,29 @@ import com.example.ui.theme.TacticalObsidian
 import com.example.ui.theme.TacticalTextPrimary
 import com.example.ui.theme.TacticalTextSecondary
 import kotlin.math.roundToInt
+import kotlin.math.sin
+
+private fun resolveRealCampusPhoto(
+    step: NavigationStep,
+    activeHall: CampusHall
+): Int = when {
+    step.stage == StepStage.EXTERIOR -> when (activeHall.buildingId) {
+        10 -> R.drawable.walk_exterior_bldg10
+        7 -> R.drawable.walk_exterior_bldg07
+        1, 2, 11, 12 -> R.drawable.walk_exterior_south
+        else -> R.drawable.walk_exterior_central
+    }
+    step.stage == StepStage.VERTICAL -> R.drawable.walk_stairs_real
+    step.landmarkIconType == "BRIDGE" -> R.drawable.walk_upper_bridge_vid
+    step.stage == StepStage.ARRIVAL -> {
+        if (activeHall.category == HallCategory.LABS) R.drawable.walk_arrival_lab
+        else R.drawable.walk_hall_bldg07
+    }
+    else -> {
+        if (activeHall.buildingId in 6..7) R.drawable.walk_hall_bldg07
+        else R.drawable.walk_corridor_interior
+    }
+}
 
 @Composable
 fun Indoor3DWalkthroughScene(
@@ -135,6 +163,7 @@ fun Indoor3DWalkthroughScene(
     val currentStep = activeHall.steps.getOrElse(currentStepIndex) { activeHall.steps.first() }
     val buildingColor = buildings.find { it.id == activeHall.buildingId }?.tacticalColor ?: NeonCyan
     val wingInfo = remember(activeHall) { CampusRepository.getWingRenderInfo(activeHall) }
+    val realPhotoRes = remember(currentStep, activeHall) { resolveRealCampusPhoto(currentStep, activeHall) }
 
     var hasCameraPermission by remember {
         mutableStateOf(
@@ -152,34 +181,47 @@ fun Indoor3DWalkthroughScene(
         }
     }
 
-    val infiniteTransition = rememberInfiniteTransition(label = "walkthrough_3d")
+    val infiniteTransition = rememberInfiniteTransition(label = "walkthrough_photoreal")
     val chevronFlow by infiniteTransition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1050, easing = LinearEasing),
+            animation = tween(durationMillis = 1000, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "chevron_flow"
     )
     val laserGlow by infiniteTransition.animateFloat(
-        initialValue = 0.55f,
+        initialValue = 0.65f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 750, easing = LinearEasing),
+            animation = tween(durationMillis = 700, easing = LinearEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "laser_glow"
     )
+    val walkBobPhase by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = (2.0 * Math.PI).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 620, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "walk_bob"
+    )
 
-    val doorLabelPaint = remember {
-        Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = android.graphics.Color.WHITE
-            textSize = 24f
-            textAlign = Paint.Align.CENTER
-            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-        }
-    }
+    val smoothZoom by animateFloatAsState(
+        targetValue = 1.14f + stepProgressFraction * 0.20f,
+        animationSpec = tween(durationMillis = 220),
+        label = "walk_zoom"
+    )
+    val smoothPanX by animateFloatAsState(
+        targetValue = (-corridorYawOffset * 2.1f).coerceIn(-160f, 160f),
+        animationSpec = tween(durationMillis = 120),
+        label = "walk_pan"
+    )
+    val walkBobY = if (isContinuousWalkActive) sin(walkBobPhase) * 7f else 0f
+
     val signPaint = remember {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = android.graphics.Color.WHITE
@@ -197,12 +239,48 @@ fun Indoor3DWalkthroughScene(
             .fillMaxSize()
             .background(Color(0xFF0B111A))
     ) {
-        // 1. Live CameraX Background when AR Camera Mode is active
+        // 1. Live CameraX OR Real Photorealistic Campus Street-View (extracted from actual campus photos/videos!)
         if (liveCameraVisible) {
             LiveCameraArPreview(modifier = Modifier.fillMaxSize())
+        } else {
+            Crossfade(
+                targetState = realPhotoRes,
+                animationSpec = tween(durationMillis = 420),
+                label = "streetview_crossfade",
+                modifier = Modifier.fillMaxSize()
+            ) { resId ->
+                Image(
+                    painter = painterResource(id = resId),
+                    contentDescription = currentStep.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = smoothZoom
+                            scaleY = smoothZoom
+                            translationX = smoothPanX
+                            translationY = walkBobY
+                        }
+                )
+            }
+            // Subtle atmospheric gradient at top & bottom so HUD & glowing floor path read crisply
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Black.copy(alpha = 0.42f),
+                                Color.Transparent,
+                                Color.Black.copy(alpha = 0.22f),
+                                Color.Black.copy(alpha = 0.72f)
+                            )
+                        )
+                    )
+            )
         }
 
-        // 2. Main Architectural 3D Scene (or AR Floor-Plane Guidance Overlay over Camera)
+        // 2. AR Glowing Directional Floor Carpet, Floating Chevrons & Clean Destination Sign Overlay
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
@@ -215,26 +293,10 @@ fun Indoor3DWalkthroughScene(
         ) {
             val w = size.width
             val h = size.height
-            val vpX = (w * 0.5f + corridorYawOffset * (w * 0.0045f) + currentStep.targetTurnAngle * 1.3f)
-                .coerceIn(w * 0.18f, w * 0.82f)
-            val vpY = h * 0.39f
+            val vpX = (w * 0.5f + corridorYawOffset * (w * 0.003f)).coerceIn(w * 0.28f, w * 0.72f)
+            val vpY = h * 0.48f
 
-            if (!liveCameraVisible) {
-                drawArchitecturalScene(
-                    w = w,
-                    h = h,
-                    vpX = vpX,
-                    vpY = vpY,
-                    step = currentStep,
-                    activeHall = activeHall,
-                    wingInfo = wingInfo,
-                    stepProgress = stepProgressFraction,
-                    doorLabelPaint = doorLabelPaint,
-                    signPaint = signPaint
-                )
-            }
-
-            // 3D Glowing Directional Floor Path Carpet & Floating AR Arrows
+            // Glowing perspective floor path carpet overlaid directly onto the real campus floor
             drawGlowingArPathCarpet(
                 w = w,
                 h = h,
@@ -273,53 +335,43 @@ fun Indoor3DWalkthroughScene(
                 }
             }
 
-            // Arrival / Target Floating Sign (single clean title, no duplication)
-            if (currentStep.stage == StepStage.ARRIVAL || liveCameraVisible) {
-                val badgeW = 300f
-                val badgeH = 78f
-                val badgeLeft = (vpX - badgeW * 0.5f).coerceIn(16f, w - badgeW - 16f)
-                val badgeTop = if (liveCameraVisible) h * 0.37f else (vpY - 125f).coerceAtLeast(110f)
-                drawRoundRect(
-                    color = Color(0xD90B111A),
-                    topLeft = Offset(badgeLeft, badgeTop),
-                    size = Size(badgeW, badgeH),
-                    cornerRadius = CornerRadius(16f, 16f)
-                )
-                drawRoundRect(
-                    color = NeonEmerald,
-                    topLeft = Offset(badgeLeft, badgeTop),
-                    size = Size(badgeW, badgeH),
-                    cornerRadius = CornerRadius(16f, 16f),
-                    style = Stroke(width = 2.2f)
-                )
-                drawContext.canvas.nativeCanvas.apply {
-                    val primaryTitle = activeHall.code
-                    signPaint.color = NeonEmerald.toArgb()
-                    var sz = 22f
+            // Clean Floating Destination Plaque (one auto-scaled title, never duplicated)
+            val badgeW = 290f
+            val badgeH = 74f
+            val badgeLeft = (vpX - badgeW * 0.5f).coerceIn(16f, w - badgeW - 16f)
+            val badgeTop = if (liveCameraVisible) h * 0.37f else h * 0.25f
+            drawRoundRect(
+                color = Color(0xCC0B111A),
+                topLeft = Offset(badgeLeft, badgeTop),
+                size = Size(badgeW, badgeH),
+                cornerRadius = CornerRadius(16f, 16f)
+            )
+            drawRoundRect(
+                color = if (currentStep.stage == StepStage.ARRIVAL) NeonEmerald else NeonCyan,
+                topLeft = Offset(badgeLeft, badgeTop),
+                size = Size(badgeW, badgeH),
+                cornerRadius = CornerRadius(16f, 16f),
+                style = Stroke(width = 2.2f)
+            )
+            drawContext.canvas.nativeCanvas.apply {
+                val primaryTitle = activeHall.code
+                signPaint.color = if (currentStep.stage == StepStage.ARRIVAL) NeonEmerald.toArgb() else NeonCyan.toArgb()
+                var sz = 22f
+                signPaint.textSize = sz
+                while (signPaint.measureText(primaryTitle) > badgeW - 24f && sz > 12f) {
+                    sz -= 1f
                     signPaint.textSize = sz
-                    while (signPaint.measureText(primaryTitle) > badgeW - 24f && sz > 12f) {
-                        sz -= 1f
-                        signPaint.textSize = sz
-                    }
-                    drawText(
-                        primaryTitle,
-                        badgeLeft + badgeW * 0.5f,
-                        badgeTop + 34f,
-                        signPaint
-                    )
-                    signPaint.color = TacticalGold.toArgb()
-                    signPaint.textSize = 17f
-                    drawText(
-                        "${activeHall.buildingName} • ${activeHall.floorLabel}",
-                        badgeLeft + badgeW * 0.5f,
-                        badgeTop + 62f,
-                        signPaint
-                    )
                 }
+                drawText(primaryTitle, badgeLeft + badgeW * 0.5f, badgeTop + 32f, signPaint)
+
+                val sub = "${wingInfo.buildingLabel} • ${wingInfo.floorLabel}"
+                signPaint.color = TacticalGold.toArgb()
+                signPaint.textSize = 16f
+                drawText(sub, badgeLeft + badgeW * 0.5f, badgeTop + 58f, signPaint)
             }
         }
 
-        // 3. Toggleable PIP 3D Architectural Preview alongside Live AR Camera
+        // 3. Toggleable PIP Real Photo Preview alongside Live AR Camera
         if (liveCameraVisible && isSplitArView) {
             Surface(
                 shape = RoundedCornerShape(16.dp),
@@ -327,37 +379,20 @@ fun Indoor3DWalkthroughScene(
                 modifier = Modifier
                     .align(Alignment.CenterStart)
                     .padding(start = 12.dp)
-                    .size(width = 165.dp, height = 132.dp)
+                    .size(width = 160.dp, height = 120.dp)
                     .border(1.5.dp, NeonCyan.copy(alpha = 0.7f), RoundedCornerShape(16.dp))
                     .clickable { onToggleArCameraMode() }
             ) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    drawArchitecturalScene(
-                        w = size.width,
-                        h = size.height,
-                        vpX = size.width * 0.5f,
-                        vpY = size.height * 0.42f,
-                        step = currentStep,
-                        activeHall = activeHall,
-                        wingInfo = wingInfo,
-                        stepProgress = stepProgressFraction,
-                        doorLabelPaint = doorLabelPaint,
-                        signPaint = signPaint
-                    )
-                    drawGlowingArPathCarpet(
-                        w = size.width,
-                        h = size.height,
-                        vpX = size.width * 0.5f,
-                        vpY = size.height * 0.42f,
-                        step = currentStep,
-                        chevronFlow = chevronFlow,
-                        laserGlow = laserGlow
-                    )
-                }
+                Image(
+                    painter = painterResource(id = realPhotoRes),
+                    contentDescription = currentStep.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
             }
         }
 
-        // 4. Top Tactical Header (Mini-Radar + AR Camera Toggle + PIP Toggle + Voice Controls)
+        // 4. Top Tactical Header (Mini-Radar + AR Camera Toggle + Voice Controls)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -426,7 +461,7 @@ fun Indoor3DWalkthroughScene(
                         ) {
                             Icon(
                                 imageVector = Icons.Default.PictureInPictureAlt,
-                                contentDescription = "تبديل نافذة 3D",
+                                contentDescription = "تبديل نافذة المعاينة",
                                 tint = if (isSplitArView) NeonEmerald else TacticalTextSecondary
                             )
                         }
@@ -450,7 +485,7 @@ fun Indoor3DWalkthroughScene(
             }
         }
 
-        // 5. Bottom Step Guidance & Controls Card (No BLE/UWB/QR, No Room Booking)
+        // 5. Bottom Step Guidance & Controls Card
         Surface(
             shape = RoundedCornerShape(22.dp),
             color = TacticalDeepNavy.copy(alpha = 0.94f),
@@ -555,7 +590,7 @@ fun Indoor3DWalkthroughScene(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (isContinuousWalkActive) "إيقاف المحاكاة" else "بدء التوجيه",
+                            text = if (isContinuousWalkActive) "إيقاف المشي" else "بدء التوجيه",
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             softWrap = false
@@ -605,288 +640,6 @@ fun Indoor3DWalkthroughScene(
     }
 }
 
-private fun DrawScope.drawArchitecturalScene(
-    w: Float,
-    h: Float,
-    vpX: Float,
-    vpY: Float,
-    step: NavigationStep,
-    activeHall: CampusHall,
-    wingInfo: WingRenderInfo,
-    stepProgress: Float,
-    doorLabelPaint: Paint,
-    signPaint: Paint
-) {
-    val brickPink = Color(0xFFC4837B)
-    val brickMortar = Color(0xFF9E6A63)
-    val concreteSand = Color(0xFFD4C4AA)
-    val concreteShadow = Color(0xFF9F917A)
-    val paverGrey = Color(0xFF8B9094)
-    val interiorCream = Color(0xFFEAE3D5)
-    val ciscoBlue = Color(0xFF1E5AA8)
-    val dadoTile = Color(0xFFC8BFB0)
-    val acousticCeiling = Color(0xFFF2EFE9)
-    val speckledFloor = Color(0xFFC4C0B8)
-    val doorGrey = Color(0xFFB4BCC4)
-    val glassBlue = Color(0xFF4A6070)
-
-    val backHalfW = w * 0.14f
-    val backHalfH = h * 0.10f
-    val bL = vpX - backHalfW
-    val bR = vpX + backHalfW
-    val bT = vpY - backHalfH
-    val bB = vpY + backHalfH
-
-    when {
-        step.stage == StepStage.EXTERIOR -> {
-            // Sky gradient
-            drawRect(
-                brush = Brush.verticalGradient(
-                    colors = listOf(Color(0xFF1D3B60), Color(0xFF3E6894), Color(0xFF7CA0BF)),
-                    startY = 0f,
-                    endY = vpY
-                ),
-                size = Size(w, vpY)
-            )
-            // Interlocking Paver Courtyard Floor
-            val floorPath = Path().apply {
-                moveTo(0f, h); lineTo(w, h); lineTo(bR, bB); lineTo(bL, bB); close()
-            }
-            drawPath(floorPath, paverGrey)
-            // Paver horizontal courses
-            for (i in 1..10) {
-                val t = (i / 10f).let { it * it }
-                val fy = bB + (h - bB) * t
-                drawLine(Color(0xFF6B7075), Offset(0f, fy), Offset(w, fy), strokeWidth = 1.4f)
-            }
-            // Pink Brick Left & Right Building Facades
-            val leftWall = Path().apply { moveTo(0f, 0f); lineTo(bL, bT); lineTo(bL, bB); lineTo(0f, h); close() }
-            val rightWall = Path().apply { moveTo(w, 0f); lineTo(bR, bT); lineTo(bR, bB); lineTo(w, h); close() }
-            drawPath(leftWall, brickPink)
-            drawPath(rightWall, brickPink)
-            // Horizontal brick mortar lines & sand concrete colonnade columns
-            for (k in 1..6) {
-                val frac = k / 6f
-                drawLine(brickMortar, Offset(0f, h * frac), Offset(bL, bT + (bB - bT) * frac), strokeWidth = 1.2f)
-                drawLine(brickMortar, Offset(w, h * frac), Offset(bR, bT + (bB - bT) * frac), strokeWidth = 1.2f)
-            }
-            // Square concrete colonnade columns with plinth bases
-            for (c in 1..4) {
-                val t = ((c / 4.2f) + stepProgress * 0.15f).coerceIn(0.1f, 0.95f).let { it * it }
-                val colW = (14f + 34f * t)
-                val lx = bL * (1f - t)
-                val rx = bR + (w - bR) * t - colW
-                val topY = bT * (1f - t)
-                val botY = bB + (h - bB) * t
-                drawRect(concreteSand, Offset(lx, topY), Size(colW, botY - topY))
-                drawRect(concreteShadow, Offset(lx, topY), Size(colW, botY - topY), style = Stroke(2f))
-                drawRect(concreteSand, Offset(rx, topY), Size(colW, botY - topY))
-                drawRect(concreteShadow, Offset(rx, topY), Size(colW, botY - topY), style = Stroke(2f))
-            }
-            // Vaulted Concrete Overhanging Canopy
-            val roofPath = Path().apply { moveTo(0f, 0f); lineTo(w, 0f); lineTo(bR, bT); lineTo(bL, bT); close() }
-            drawPath(roofPath, concreteSand)
-            // Lit Glass Entrance Doorway leading into interior lobby/stairs (replaces black void!)
-            drawRect(Color(0xFFEDE6D8), Offset(bL, bT), Size(bR - bL, bB - bT))
-            // Visible lit interior steps inside lobby
-            for (st in 0..3) {
-                val sy = bB - st * ((bB - bT) * 0.08f)
-                drawLine(Color(0xFFC2B7A3), Offset(bL + 8f, sy), Offset(bR - 8f, sy), strokeWidth = 2f)
-            }
-            // Translucent double glass entrance doors + brushed silver aluminum frame
-            val doorMargin = (bR - bL) * 0.14f
-            val dL = bL + doorMargin
-            val dW = (bR - bL) - doorMargin * 2f
-            val dT = bT + (bB - bT) * 0.16f
-            val dH = bB - dT
-            drawRect(glassBlue.copy(alpha = 0.55f), Offset(dL, dT), Size(dW, dH))
-            drawRect(Color(0xFFA8B0B8), Offset(dL, dT), Size(dW, dH), style = Stroke(width = 4f))
-            // Center mullion & silver push handles
-            drawLine(Color(0xFFA8B0B8), Offset(vpX, dT), Offset(vpX, bB), strokeWidth = 3.5f)
-            drawLine(Color.White.copy(alpha = 0.85f), Offset(vpX - 10f, dT + dH * 0.45f), Offset(vpX - 10f, dT + dH * 0.62f), strokeWidth = 3f)
-            drawLine(Color.White.copy(alpha = 0.85f), Offset(vpX + 10f, dT + dH * 0.45f), Offset(vpX + 10f, dT + dH * 0.62f), strokeWidth = 3f)
-
-            // Building number sign mounted above entrance
-            drawRoundRect(Color(0xFF1D3557), Offset(vpX - 58f, bT - 34f), Size(116f, 30f), CornerRadius(6f, 6f))
-            drawContext.canvas.nativeCanvas.apply {
-                signPaint.color = android.graphics.Color.WHITE
-                signPaint.textSize = 18f
-                drawText(wingInfo.buildingLabel, vpX, bT - 13f, signPaint)
-            }
-        }
-
-        step.stage == StepStage.VERTICAL -> {
-            // Concrete Stairwell Enclosure
-            drawRect(concreteShadow, size = Size(w, h))
-            val leftWall = Path().apply { moveTo(0f, 0f); lineTo(bL, bT); lineTo(bL, bB); lineTo(0f, h); close() }
-            val rightWall = Path().apply { moveTo(w, 0f); lineTo(bR, bT); lineTo(bR, bB); lineTo(w, h); close() }
-            drawPath(leftWall, brickPink)
-            drawPath(rightWall, brickPink)
-            // Multi-step 3D Concrete Staircase rising toward upper landing
-            val numSteps = 10
-            for (s in 0 until numSteps) {
-                val t0 = s / numSteps.toFloat()
-                val t1 = (s + 1) / numSteps.toFloat()
-                val yBot = h - (h - bB) * t0
-                val yTop = h - (h - bB) * t1
-                val leftX = w * 0.12f + (bL - w * 0.12f) * t0
-                val rightX = w * 0.88f - (w * 0.88f - bR) * t0
-                // Riser (darker sand) + Tread (lighter sand)
-                drawRect(concreteShadow, Offset(leftX, yTop), Size(rightX - leftX, (yBot - yTop) * 0.55f))
-                drawRect(concreteSand, Offset(leftX, yTop + (yBot - yTop) * 0.55f), Size(rightX - leftX, (yBot - yTop) * 0.45f))
-                drawLine(Color(0xFF6B6255), Offset(leftX, yTop), Offset(rightX, yTop), strokeWidth = 2f)
-            }
-            // Metal Handrails on both sides
-            drawLine(Color(0xFFCBD5E1), Offset(w * 0.14f, h * 0.82f), Offset(bL + 10f, bT + 30f), strokeWidth = 6f)
-            drawLine(Color(0xFFCBD5E1), Offset(w * 0.86f, h * 0.82f), Offset(bR - 10f, bT + 30f), strokeWidth = 6f)
-        }
-
-        step.landmarkIconType == "BRIDGE" -> {
-            // Open Colonnade Skybridge overlooking Courtyard
-            drawRect(
-                brush = Brush.verticalGradient(listOf(Color(0xFF285580), Color(0xFF6F9FC4))),
-                size = Size(w, h)
-            )
-            // Skybridge concrete roof & ribbed beams
-            val roof = Path().apply { moveTo(0f, 0f); lineTo(w, 0f); lineTo(bR, bT); lineTo(bL, bT); close() }
-            drawPath(roof, concreteSand)
-            // Tiled bridge deck (red-tiled if C2, warm sand otherwise)
-            val deckColor = if (activeHall.rawNumber == "C2" || activeHall.buildingId in 6..7) Color(0xFF9C3B33) else Color(0xFFD6CEC0)
-            val deck = Path().apply { moveTo(0f, h); lineTo(w, h); lineTo(bR, bB); lineTo(bL, bB); close() }
-            drawPath(deck, deckColor)
-            // Horizontal metal railings on left & right open edges
-            for (r in 0..2) {
-                val railY = h * (0.62f + r * 0.08f)
-                val backRailY = bB - (bB - bT) * (0.35f - r * 0.08f)
-                drawLine(Color(0xFFCBD5E1), Offset(0f, railY), Offset(bL, backRailY), strokeWidth = 4f)
-                drawLine(Color(0xFFCBD5E1), Offset(w, railY), Offset(bR, backRailY), strokeWidth = 4f)
-            }
-        }
-
-        else -> {
-            // Smooth Painted Off-White / Warm Cream Plaster Interior (#EAE3D5) — NEVER Pink Brick Indoors!
-            val wallTone = if (activeHall.buildingId == 1 && activeHall.floorNumber == 2) ciscoBlue else interiorCream
-            val ceiling = Path().apply { moveTo(0f, 0f); lineTo(w, 0f); lineTo(bR, bT); lineTo(bL, bT); close() }
-            val floor = Path().apply { moveTo(0f, h); lineTo(w, h); lineTo(bR, bB); lineTo(bL, bB); close() }
-            val leftWall = Path().apply { moveTo(0f, 0f); lineTo(bL, bT); lineTo(bL, bB); lineTo(0f, h); close() }
-            val rightWall = Path().apply { moveTo(w, 0f); lineTo(bR, bT); lineTo(bR, bB); lineTo(w, h); close() }
-            drawPath(ceiling, acousticCeiling)
-            drawPath(floor, speckledFloor)
-            drawPath(leftWall, wallTone)
-            drawPath(rightWall, wallTone)
-
-            // Subtle lower dado/baseboard trim (#C8BFB0)
-            val leftDado = Path().apply { moveTo(0f, h * 0.62f); lineTo(bL, bT + (bB - bT) * 0.62f); lineTo(bL, bB); lineTo(0f, h); close() }
-            val rightDado = Path().apply { moveTo(w, h * 0.62f); lineTo(bR, bT + (bB - bT) * 0.62f); lineTo(bR, bB); lineTo(w, h); close() }
-            drawPath(leftDado, dadoTile)
-            drawPath(rightDado, dadoTile)
-
-            // Determine whether the destination room is already on the side wall (ONLY ONE target door highlighted!)
-            val doors = step.sideDoorsInSegment.ifEmpty { (wingInfo.leftRooms + wingInfo.rightRooms) }.take(4)
-            val targetIsOnSideWall = doors.any { it == activeHall.rawNumber || it == activeHall.code }
-
-            // CLOSED END WALL OF CORRIDOR (eliminates empty black void at end of hallway!)
-            drawRect(wallTone, Offset(bL, bT), Size(bR - bL, bB - bT))
-            drawRect(dadoTile, Offset(bL, bT + (bB - bT) * 0.62f), Size(bR - bL, (bB - bT) * 0.38f))
-            drawRect(Color(0xFF9E9689), Offset(bL, bT), Size(bR - bL, bB - bT), style = Stroke(width = 2f))
-
-            // End-wall doorway: ONLY highlighted if target is NOT on the side wall; otherwise normal exit door
-            val endDoorW = (bR - bL) * 0.34f
-            val endDoorH = (bB - bT) * 0.66f
-            val endDoorLeft = vpX - endDoorW * 0.5f
-            val endDoorTop = bB - endDoorH
-            val highlightEndDoor = !targetIsOnSideWall && step.stage == StepStage.ARRIVAL
-            drawRect(Color(0xFF5A6572), Offset(endDoorLeft - 4f, endDoorTop - 4f), Size(endDoorW + 8f, endDoorH + 4f))
-            drawRect(if (highlightEndDoor) NeonEmerald.copy(alpha = 0.85f) else doorGrey, Offset(endDoorLeft, endDoorTop), Size(endDoorW, endDoorH))
-            drawRect(glassBlue, Offset(endDoorLeft + endDoorW * 0.28f, endDoorTop + endDoorH * 0.16f), Size(endDoorW * 0.44f, endDoorH * 0.24f))
-
-            // End-wall plaque: ONE clean centered title with auto-scaling (never duplicates or overflows!)
-            val plaqueW = (bR - bL) * 0.84f
-            val plaqueH = 26f
-            val plaqueTop = (endDoorTop - plaqueH - 6f).coerceAtLeast(bT + 4f)
-            drawRoundRect(Color(0xFF1E293B), Offset(vpX - plaqueW * 0.5f, plaqueTop), Size(plaqueW, plaqueH), CornerRadius(5f, 5f))
-            drawRoundRect(if (highlightEndDoor) NeonEmerald else Color(0xFF64748B), Offset(vpX - plaqueW * 0.5f, plaqueTop), Size(plaqueW, plaqueH), CornerRadius(5f, 5f), style = Stroke(width = 1.5f))
-            drawContext.canvas.nativeCanvas.apply {
-                signPaint.color = android.graphics.Color.WHITE
-                val endLabel = if (!targetIsOnSideWall) activeHall.code else "مخرج الممر"
-                var ts = 15f
-                signPaint.textSize = ts
-                while (signPaint.measureText(endLabel) > plaqueW - 14f && ts > 9f) {
-                    ts -= 1f
-                    signPaint.textSize = ts
-                }
-                drawText(endLabel, vpX, plaqueTop + 18f, signPaint)
-            }
-
-            // Visible Floor Tile Perspective Grid Lines (converging longitudinal + transverse grout lines)
-            val groutColor = Color(0xFFA29C92)
-            for (g in 1..3) {
-                val frac = g / 4f
-                drawLine(groutColor, Offset(w * frac, h), Offset(bL + (bR - bL) * frac, bB), strokeWidth = 1.3f)
-            }
-            for (i in 1..6) {
-                val ft = (i / 6f).let { it * it }
-                val fy = bB + (h - bB) * ft
-                val flX = bL * (1f - ft)
-                val frX = bR + (w - bR) * ft
-                drawLine(groutColor, Offset(flX, fy), Offset(frX, fy), strokeWidth = 1.3f)
-            }
-
-            // Acoustic Ceiling Grid + Glowing White Rectangular Fluorescent Lights + Extruded Recessed Doors
-            for (i in 1..5) {
-                val rawT = ((i / 5.5f) + stepProgress * 0.12f).coerceIn(0.12f, 0.96f)
-                val t = rawT * rawT
-                val sL = bL * (1f - t)
-                val sR = bR + (w - bR) * t
-                val sT = bT * (1f - t)
-                val sB = bB + (h - bB) * t
-
-                // Acoustic grid transverse line & glowing white rectangular fluorescent fixture
-                drawLine(Color(0xFFD5D1C8), Offset(sL, sT), Offset(sR, sT), strokeWidth = 1.2f)
-                val lightW = (sR - sL) * 0.36f
-                drawRect(Color.White, Offset((sL + sR - lightW) * 0.5f, sT + 3f), Size(lightW, 8f + 7f * t))
-
-                if (doors.isNotEmpty() && i <= doors.size) {
-                    val doorCode = doors[i - 1]
-                    val isTarget = doorCode == activeHall.rawNumber || doorCode == activeHall.code
-                    val nextT = (rawT + 0.14f).coerceAtMost(0.99f).let { it * it }
-                    val dRN = bR + (w - bR) * nextT
-                    val dBN = bB + (h - bB) * nextT
-                    val dTop = sT + (sB - sT) * 0.22f
-                    val dTopN = bT * (1f - nextT) + (dBN - bT * (1f - nextT)) * 0.22f
-
-                    // Extruded outer recessed door jam shadow + door leaf
-                    val framePath = Path().apply {
-                        moveTo(sR - 4f, dTop - 4f); lineTo(dRN + 4f, dTopN - 4f); lineTo(dRN + 4f, dBN); lineTo(sR - 4f, sB); close()
-                    }
-                    drawPath(framePath, Color(0xFF525D6A))
-
-                    val doorPath = Path().apply {
-                        moveTo(sR, dTop); lineTo(dRN, dTopN); lineTo(dRN, dBN); lineTo(sR, sB); close()
-                    }
-                    drawPath(doorPath, if (isTarget) NeonEmerald.copy(alpha = 0.88f) else doorGrey)
-                    drawPath(doorPath, Color(0xFF334155), style = Stroke(width = 2.5f))
-
-                    // Small glass vision window + silver handle in door
-                    val winX = (sR + dRN) * 0.5f
-                    val winY = (dTop + dTopN) * 0.5f + (sB - dTop) * 0.26f
-                    drawRect(glassBlue, Offset(winX - 10f * t, winY), Size(20f * t, 22f * t))
-                    drawLine(Color(0xFFE2E8F0), Offset(sR + (dRN - sR) * 0.22f, (dTop + sB) * 0.55f), Offset(sR + (dRN - sR) * 0.22f, (dTop + sB) * 0.65f), strokeWidth = 3f)
-
-                    // Legible Room Number Plaque above door
-                    val px = (sR + dRN) * 0.5f
-                    val py = (dTop + dTopN) * 0.5f - 8f
-                    drawContext.canvas.nativeCanvas.apply {
-                        doorLabelPaint.color = if (isTarget) NeonEmerald.toArgb() else android.graphics.Color.BLACK
-                        doorLabelPaint.textSize = (14f + 14f * t)
-                        drawText(doorCode, px, py, doorLabelPaint)
-                    }
-                }
-            }
-        }
-    }
-}
-
 private fun DrawScope.drawGlowingArPathCarpet(
     w: Float,
     h: Float,
@@ -896,27 +649,26 @@ private fun DrawScope.drawGlowingArPathCarpet(
     chevronFlow: Float,
     laserGlow: Float
 ) {
-    val bB = vpY + h * 0.10f
-    // Keep glowing path centered straight down the hallway (x = vpX) until arrival
+    val bB = vpY + h * 0.08f
     val targetX = vpX
     val carpet = Path().apply {
         moveTo(w * 0.34f, h)
         lineTo(w * 0.66f, h)
-        lineTo(targetX + 22f, bB)
-        lineTo(targetX - 22f, bB)
+        lineTo(targetX + 24f, bB)
+        lineTo(targetX - 24f, bB)
         close()
     }
     val glowColor = if (step.stage == StepStage.ARRIVAL) NeonEmerald else NeonCyan
     drawPath(
         path = carpet,
         brush = Brush.verticalGradient(
-            colors = listOf(glowColor.copy(alpha = 0.14f), glowColor.copy(alpha = 0.48f * laserGlow)),
+            colors = listOf(glowColor.copy(alpha = 0.12f), glowColor.copy(alpha = 0.46f * laserGlow)),
             startY = bB,
             endY = h
         )
     )
-    drawLine(glowColor.copy(alpha = 0.95f), Offset(w * 0.34f, h), Offset(targetX - 22f, bB), strokeWidth = 4f)
-    drawLine(glowColor.copy(alpha = 0.95f), Offset(w * 0.66f, h), Offset(targetX + 22f, bB), strokeWidth = 4f)
+    drawLine(glowColor.copy(alpha = 0.92f), Offset(w * 0.34f, h), Offset(targetX - 24f, bB), strokeWidth = 4f)
+    drawLine(glowColor.copy(alpha = 0.92f), Offset(w * 0.66f, h), Offset(targetX + 24f, bB), strokeWidth = 4f)
 
     // Animated Floating Directional Chevrons along Floor Carpet
     for (k in 0..4) {
@@ -932,7 +684,7 @@ private fun DrawScope.drawGlowingArPathCarpet(
         }
         drawPath(
             path = chev,
-            color = glowColor.copy(alpha = (0.25f + 0.75f * t) * laserGlow),
+            color = glowColor.copy(alpha = (0.30f + 0.70f * t) * laserGlow),
             style = Stroke(width = 4f + 5f * t, cap = StrokeCap.Round)
         )
     }
