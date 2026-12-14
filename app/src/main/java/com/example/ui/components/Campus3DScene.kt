@@ -3,11 +3,13 @@ package com.example.ui.components
 import android.annotation.SuppressLint
 import android.opengl.Matrix
 import android.view.Choreographer
-import android.view.MotionEvent
+import android.view.Surface
 import android.view.SurfaceView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -50,6 +52,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -58,6 +61,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -76,43 +80,51 @@ import com.example.ui.theme.TacticalGold
 import com.example.ui.theme.TacticalObsidian
 import com.example.ui.theme.TacticalTextPrimary
 import com.example.ui.theme.TacticalTextSecondary
+import com.google.android.filament.Box as FilamentBox
 import com.google.android.filament.Camera
+import com.google.android.filament.Engine
+import com.google.android.filament.EntityManager
 import com.google.android.filament.IndirectLight
+import com.google.android.filament.LightManager
+import com.google.android.filament.Renderer
+import com.google.android.filament.Scene
 import com.google.android.filament.Skybox
+import com.google.android.filament.SwapChain
 import com.google.android.filament.View
-import com.google.android.filament.utils.Manipulator
-import com.google.android.filament.utils.ModelViewer
+import com.google.android.filament.Viewport
+import com.google.android.filament.android.UiHelper
+import com.google.android.filament.gltfio.AssetLoader
+import com.google.android.filament.gltfio.FilamentAsset
+import com.google.android.filament.gltfio.ResourceLoader
+import com.google.android.filament.gltfio.UbershaderProvider
 import com.google.android.filament.utils.Utils
 import kotlinx.coroutines.delay
 import java.nio.ByteBuffer
+import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
-// Exact glTF Y-up roof coordinates for each building (Blender X, Z=10.5, -Blender Y)
-private val BUILDING_GLTF_ROOF_POS = mapOf(
-    6 to floatArrayOf(-18f, 10.5f, -50f),
-    5 to floatArrayOf(-18f, 10.5f, -30f),
-    4 to floatArrayOf(-18f, 10.5f, -10f),
-    3 to floatArrayOf(-18f, 10.5f, 10f),
-    2 to floatArrayOf(-18f, 10.5f, 30f),
-    1 to floatArrayOf(-18f, 10.5f, 50f),
-    7 to floatArrayOf(18f, 10.5f, -50f),
-    8 to floatArrayOf(18f, 10.5f, -30f),
-    9 to floatArrayOf(18f, 10.5f, -10f),
-    10 to floatArrayOf(18f, 10.5f, 10f),
-    11 to floatArrayOf(18f, 10.5f, 30f),
-    12 to floatArrayOf(18f, 10.5f, 50f),
-    13 to floatArrayOf(0f, 9.5f, 8f),     // Cafeteria
-    14 to floatArrayOf(0f, 9.5f, -50f)    // Library
-)
-
-private class FilamentCampusState(
+private class NativeFilamentHolder(
     val surfaceView: SurfaceView,
-    val modelViewer: ModelViewer,
-    val manipulator: Manipulator,
-    val modelCenter: FloatArray,
-    val modelScale: Float,
-    var currentRootMatrix: FloatArray = FloatArray(16)
+    val engine: Engine,
+    val renderer: Renderer,
+    val scene: Scene,
+    val view: View,
+    val camera: Camera,
+    val cameraEntity: Int,
+    val sunEntity: Int,
+    val skybox: Skybox,
+    val indirectLight: IndirectLight,
+    val uiHelper: UiHelper,
+    val materialProvider: UbershaderProvider,
+    val assetLoader: AssetLoader,
+    val resourceLoader: ResourceLoader,
+    val asset: FilamentAsset,
+    // Exact runtime world-space roof points extracted directly from each GLB mesh node's BoundingBox
+    val buildingWorldRoofs: Map<Int, FloatArray>,
+    var swapChain: SwapChain? = null,
+    var isDestroyed: Boolean = false
 )
 
 @SuppressLint("ClickableViewAccessibility")
@@ -142,110 +154,121 @@ fun Campus3DSceneScreen(
     modifier: Modifier = Modifier
 ) {
     val density = LocalDensity.current
+
+    // Strict spherical orbit camera state (pitch clamped 15°..86°, never 90° Gimbal Lock, never underground!)
+    var targetYawDeg by remember { mutableFloatStateOf(36f) }
+    var targetPitchDeg by remember { mutableFloatStateOf(42f) }
+    var targetDistance by remember { mutableFloatStateOf(13.5f) }
+    var focusWorldX by remember { mutableFloatStateOf(0f) }
+    var focusWorldZ by remember { mutableFloatStateOf(0f) }
+
     var autoOrbit by remember { mutableStateOf(false) }
     var isAerialMode by remember { mutableStateOf(false) }
     var glbErrorMessage by remember { mutableStateOf<String?>(null) }
-    var filamentState by remember { mutableStateOf<FilamentCampusState?>(null) }
+    var holder by remember { mutableStateOf<NativeFilamentHolder?>(null) }
     var projectedPins by remember { mutableStateOf<Map<Int, Offset>>(emptyMap()) }
 
-    // Smooth auto-orbit when toggled (disabled in 90° aerial mode)
-    LaunchedEffect(autoOrbit, isAerialMode, filamentState) {
-        val state = filamentState ?: return@LaunchedEffect
+    // Smooth auto-orbit (disabled in 86° aerial mode)
+    LaunchedEffect(autoOrbit, isAerialMode) {
         while (autoOrbit && !isAerialMode) {
             delay(16L)
-            state.manipulator.grabBegin(0, 0, false)
-            state.manipulator.grabUpdate(3, 0)
-            state.manipulator.grabEnd()
+            targetYawDeg = (targetYawDeg + 0.45f) % 360f
         }
     }
 
-    // Focus Filament scene on selected building & switch between 3D Orbit and 90° Overhead Aerial Map
-    LaunchedEffect(selectedBuilding, isAerialMode, filamentState) {
-        val state = filamentState ?: return@LaunchedEffect
-        val asset = state.modelViewer.asset ?: return@LaunchedEffect
-        val tm = state.modelViewer.engine.transformManager
-        val rootInst = tm.getInstance(asset.root)
-        val rawRoof = BUILDING_GLTF_ROOF_POS[selectedBuilding.id]
-        val focusX = if (isAerialMode || rawRoof == null) 0f else (rawRoof[0] - state.modelCenter[0]) * state.modelScale * 0.55f
-        val focusZ = if (isAerialMode || rawRoof == null) 0f else (rawRoof[2] - state.modelCenter[2]) * state.modelScale * 0.55f
-        val m = FloatArray(16)
-        Matrix.setIdentityM(m, 0)
-        Matrix.translateM(m, 0, -focusX, 0f, -focusZ)
-        Matrix.scaleM(m, 0, state.modelScale, state.modelScale, state.modelScale)
-        Matrix.translateM(m, 0, -state.modelCenter[0], -state.modelCenter[1], -state.modelCenter[2])
-        tm.setTransform(rootInst, m)
-        state.currentRootMatrix = m
-    }
-
-    LaunchedEffect(isAerialMode, filamentState) {
-        val state = filamentState ?: return@LaunchedEffect
-        state.manipulator.jumpToBookmark(state.manipulator.homeBookmark)
+    // Focus camera cleanly onto the selected building's REAL mesh bounding box center
+    LaunchedEffect(selectedBuilding, isAerialMode, holder) {
+        val h = holder ?: return@LaunchedEffect
         if (isAerialMode) {
-            // Pitch orbit manipulator cleanly to 90° overhead top-down view and zoom slightly out
-            state.manipulator.grabBegin(0, 0, false)
-            state.manipulator.grabUpdate(0, 1800)
-            state.manipulator.grabEnd()
-            state.manipulator.scroll(0, 0, 3.0f)
+            focusWorldX = 0f
+            focusWorldZ = 0f
+            targetPitchDeg = 86f // Strict 86° overhead cap (prevents 90° Gimbal Lock black screen!)
+            targetYawDeg = 0f
+            targetDistance = 15.8f
+        } else {
+            val roof = h.buildingWorldRoofs[selectedBuilding.id]
+            if (roof != null) {
+                focusWorldX = roof[0] * 0.65f
+                focusWorldZ = roof[2] * 0.65f
+            }
         }
     }
 
-    // Single persistent 60fps Choreographer render loop + live 3D-to-screen roof pin projection
+    // 60fps Choreographer Render Loop + Real-Time 3D-to-Screen Projection + Strict Native Disposal Order
     DisposableEffect(Unit) {
         var isActive = true
-        var frameCounter = 0
+        var curYaw = targetYawDeg
+        var curPitch = targetPitchDeg
+        var curDist = targetDistance
+        var curTx = focusWorldX
+        var curTz = focusWorldZ
+        var frameCount = 0
+
         val choreographer = Choreographer.getInstance()
         val viewMat = DoubleArray(16)
         val projMat = DoubleArray(16)
         val viewF = FloatArray(16)
         val projF = FloatArray(16)
         val vpMat = FloatArray(16)
-        val worldPt = FloatArray(4)
         val clipPt = FloatArray(4)
 
         val frameCallback = object : Choreographer.FrameCallback {
             override fun doFrame(frameTimeNanos: Long) {
                 if (!isActive) return
-                val state = filamentState
-                if (state != null && state.surfaceView.isAttachedToWindow) {
-                    val sv = state.surfaceView
-                    val sw = sv.width
-                    val sh = sv.height
-                    if (sw > 0 && sh > 0) {
+                val h = holder
+                if (h != null && !h.isDestroyed && h.surfaceView.isAttachedToWindow) {
+                    val sc = h.swapChain
+                    val sw = h.surfaceView.width
+                    val sh = h.surfaceView.height
+                    if (sc != null && sw > 0 && sh > 0) {
+                        // Smooth camera interpolation
+                        val lerp = 0.16f
+                        curYaw += (targetYawDeg - curYaw) * lerp
+                        curPitch = (curPitch + (targetPitchDeg - curPitch) * lerp).coerceIn(15f, 86f)
+                        curDist = (curDist + (targetDistance - curDist) * lerp).coerceIn(5.5f, 22.0f)
+                        curTx += (focusWorldX - curTx) * lerp
+                        curTz += (focusWorldZ - curTz) * lerp
+
+                        val pitchRad = Math.toRadians(curPitch.toDouble())
+                        val yawRad = Math.toRadians(curYaw.toDouble())
+                        val horiz = curDist * cos(pitchRad)
+                        val eyeX = curTx + horiz * sin(yawRad)
+                        val eyeZ = curTz + horiz * cos(yawRad)
+                        // Strict ground floor clamp: eyeY >= 1.5f ALWAYS (impossible to go underground!)
+                        val eyeY = (curDist * sin(pitchRad)).coerceAtLeast(1.5)
+                        // Slight downward target offset (-0.75) frames campus cleanly in upper 60% above bottom sheet
+                        val lookY = if (isAerialMode) -0.4 else -0.75
+
                         val aspect = sw.toDouble() / sh.toDouble()
-                        // nearPlane = 0.2f, farPlane = 1000f
-                        state.modelViewer.camera.setProjection(
-                            45.0,
-                            aspect,
-                            0.2,
-                            1000.0,
-                            Camera.Fov.VERTICAL
-                        )
+                        h.camera.setProjection(45.0, aspect, 0.2, 1000.0, Camera.Fov.VERTICAL)
+                        h.camera.lookAt(eyeX, eyeY, eyeZ, curTx.toDouble(), lookY, curTz.toDouble(), 0.0, 1.0, 0.0)
 
-                        state.modelViewer.render(frameTimeNanos)
+                        if (h.renderer.beginFrame(sc, frameTimeNanos)) {
+                            h.renderer.render(h.view)
+                            h.renderer.endFrame()
+                        }
 
-                        // Project building roofs into screen space every 3 frames (~20Hz) for crisp pins
-                        frameCounter++
-                        if (frameCounter % 3 == 0) {
-                            state.modelViewer.camera.getViewMatrix(viewMat)
-                            state.modelViewer.camera.getProjectionMatrix(projMat)
+                        // Project real mesh roof points to screen space (~20Hz)
+                        frameCount++
+                        if (frameCount % 3 == 0) {
+                            h.camera.getViewMatrix(viewMat)
+                            h.camera.getProjectionMatrix(projMat)
                             for (i in 0..15) {
                                 viewF[i] = viewMat[i].toFloat()
                                 projF[i] = projMat[i].toFloat()
                             }
                             Matrix.multiplyMM(vpMat, 0, projF, 0, viewF, 0)
-                            val rootM = state.currentRootMatrix
-                            val nextPins = HashMap<Int, Offset>(BUILDING_GLTF_ROOF_POS.size)
-                            for ((bId, localRoof) in BUILDING_GLTF_ROOF_POS) {
-                                val src = floatArrayOf(localRoof[0], localRoof[1], localRoof[2], 1f)
-                                Matrix.multiplyMV(worldPt, 0, rootM, 0, src, 0)
-                                Matrix.multiplyMV(clipPt, 0, vpMat, 0, worldPt, 0)
+                            val nextPins = HashMap<Int, Offset>(h.buildingWorldRoofs.size)
+                            for ((bId, roofWorld) in h.buildingWorldRoofs) {
+                                val src = floatArrayOf(roofWorld[0], roofWorld[1], roofWorld[2], 1f)
+                                Matrix.multiplyMV(clipPt, 0, vpMat, 0, src, 0)
                                 val cw = clipPt[3]
                                 if (cw > 0.1f) {
                                     val ndcX = clipPt[0] / cw
                                     val ndcY = clipPt[1] / cw
                                     val sx = (ndcX * 0.5f + 0.5f) * sw
                                     val sy = (1f - (ndcY * 0.5f + 0.5f)) * sh
-                                    if (sx in -40f..(sw + 40f) && sy in 60f..(sh * 0.78f)) {
+                                    if (sx in -30f..(sw + 30f) && sy in 40f..(sh * 0.82f)) {
                                         nextPins[bId] = Offset(sx, sy)
                                     }
                                 }
@@ -258,10 +281,34 @@ fun Campus3DSceneScreen(
             }
         }
         choreographer.postFrameCallback(frameCallback)
+
         onDispose {
             isActive = false
             choreographer.removeFrameCallback(frameCallback)
-            filamentState = null
+            val h = holder
+            holder = null
+            if (h != null && !h.isDestroyed) {
+                h.isDestroyed = true
+                // Strict native Filament disposal order: ResourceLoader -> Asset -> AssetLoader -> Engine
+                runCatching { h.uiHelper.detach() }
+                runCatching { h.resourceLoader.asyncCancelLoad() }
+                runCatching { h.resourceLoader.destroy() }
+                runCatching { h.assetLoader.destroyAsset(h.asset) }
+                runCatching { h.assetLoader.destroy() }
+                runCatching { h.materialProvider.destroyMaterials() }
+                runCatching { h.materialProvider.destroy() }
+                runCatching { h.swapChain?.let { h.engine.destroySwapChain(it) } }
+                runCatching { h.engine.destroySkybox(h.skybox) }
+                runCatching { h.engine.destroyIndirectLight(h.indirectLight) }
+                runCatching { h.engine.destroyEntity(h.sunEntity) }
+                runCatching { h.engine.destroyRenderer(h.renderer) }
+                runCatching { h.engine.destroyView(h.view) }
+                runCatching { h.engine.destroyScene(h.scene) }
+                runCatching { h.engine.destroyCameraComponent(h.cameraEntity) }
+                runCatching { EntityManager.get().destroy(h.cameraEntity) }
+                runCatching { EntityManager.get().destroy(h.sunEntity) }
+                runCatching { h.engine.destroy() }
+            }
         }
     }
 
@@ -270,44 +317,63 @@ fun Campus3DSceneScreen(
             .fillMaxSize()
             .background(Color(0xFF0B111A))
     ) {
-        // 1. Native Google Filament 3D GLB Viewport
+        // 1. Native Google Filament 3D GLB Viewport with Clamped Touch Orbit, Pinch-Zoom & Tap Selection
         AndroidView(
             modifier = Modifier
                 .fillMaxSize()
+                .pointerInput(isAerialMode) {
+                    detectTransformGestures { _, pan, zoom, _ ->
+                        if (scheduleAlertVisible) onDismissScheduleAlert()
+                        if (isAerialMode) {
+                            // In 86° aerial map mode, allow pinch-zoom & gentle pan while keeping 86° top-down
+                            targetDistance = (targetDistance / zoom).coerceIn(8.0f, 22.0f)
+                            focusWorldX = (focusWorldX - pan.x * 0.01f).coerceIn(-4.5f, 4.5f)
+                            focusWorldZ = (focusWorldZ - pan.y * 0.01f).coerceIn(-6.5f, 6.5f)
+                        } else {
+                            autoOrbit = false
+                            targetYawDeg = (targetYawDeg - pan.x * 0.32f + 360f) % 360f
+                            targetPitchDeg = (targetPitchDeg + pan.y * 0.24f).coerceIn(15f, 86f)
+                            targetDistance = (targetDistance / zoom).coerceIn(5.5f, 22.0f)
+                        }
+                    }
+                }
+                .pointerInput(buildings) {
+                    detectTapGestures { tap ->
+                        if (scheduleAlertVisible) onDismissScheduleAlert()
+                        val tappedId = projectedPins.entries
+                            .minByOrNull { hypot(it.value.x - tap.x, it.value.y - tap.y) }
+                            ?.takeIf { hypot(it.value.x - tap.x, it.value.y - tap.y) < 110f }
+                            ?.key
+                        if (tappedId != null) {
+                            buildings.find { it.id == tappedId }?.let { onSelectBuilding(it) }
+                        }
+                    }
+                }
                 .testTag("campus_3d_canvas"),
             factory = { context ->
                 val surfaceView = SurfaceView(context)
                 try {
                     Utils.init()
+                    val engine = Engine.create()
+                    val renderer = engine.createRenderer()
+                    val scene = engine.createScene()
+                    val view = engine.createView()
+                    val cameraEntity = EntityManager.get().create()
+                    val camera = engine.createCamera(cameraEntity)
 
-                    val manipulator = Manipulator.Builder()
-                        .targetPosition(0f, -1.25f, 0f)
-                        .orbitHomePosition(7.8f, 7.6f, 11.8f)
-                        .orbitSpeed(0.005f, 0.005f)
-                        .zoomSpeed(0.055f)
-                        .viewport(1080, 1920)
-                        .build(Manipulator.Mode.ORBIT)
-
-                    val modelViewer = ModelViewer(
-                        surfaceView = surfaceView,
-                        manipulator = manipulator
-                    )
-
-                    val engine = modelViewer.engine
-
-                    // Soft Ambient Occlusion for crisp courtyard & roof contrast
-                    modelViewer.view.ambientOcclusionOptions = View.AmbientOcclusionOptions().apply {
+                    view.scene = scene
+                    view.camera = camera
+                    view.ambientOcclusionOptions = View.AmbientOcclusionOptions().apply {
                         enabled = true
                         intensity = 1.15f
                         radius = 0.35f
                     }
 
-                    // Deep tactical slate/navy skybox (#0B111A)
-                    modelViewer.scene.skybox = Skybox.Builder()
+                    val skybox = Skybox.Builder()
                         .color(0.043f, 0.067f, 0.102f, 1.0f)
                         .build(engine)
+                    scene.skybox = skybox
 
-                    // Calibrated IndirectLight (IBL) without washout
                     val shIrradiance = floatArrayOf(
                         0.78f, 0.80f, 0.85f,
                         0.15f, 0.17f, 0.20f,
@@ -319,78 +385,121 @@ fun Campus3DSceneScreen(
                         0.00f, 0.00f, 0.00f,
                         0.00f, 0.00f, 0.00f
                     )
-                    modelViewer.scene.indirectLight = IndirectLight.Builder()
+                    val indirectLight = IndirectLight.Builder()
                         .irradiance(3, shIrradiance)
-                        .intensity(25_000f)
+                        .intensity(26_000f)
                         .build(engine)
+                    scene.indirectLight = indirectLight
 
-                    // Balanced DirectionalLight (~0.85f sun contrast so pavers/turf/roofs stay crisp)
-                    val lm = engine.lightManager
-                    val sun = lm.getInstance(modelViewer.light)
-                    lm.setColor(sun, 1.0f, 0.96f, 0.90f)
-                    lm.setIntensity(sun, 76_000f)
-                    lm.setDirection(sun, -0.45f, -0.82f, -0.35f)
+                    val sunEntity = EntityManager.get().create()
+                    LightManager.Builder(LightManager.Type.DIRECTIONAL)
+                        .color(1.0f, 0.96f, 0.90f)
+                        .intensity(76_000f)
+                        .direction(-0.45f, -0.82f, -0.35f)
+                        .castShadows(false)
+                        .build(engine, sunEntity)
+                    scene.addEntity(sunEntity)
 
-                    // Load app/src/main/assets/college_campus.glb
+                    // Load college_campus.glb synchronously (zero orphaned async ResourceLoader threads!)
+                    val materialProvider = UbershaderProvider(engine)
+                    val assetLoader = AssetLoader(engine, materialProvider, EntityManager.get())
+                    val resourceLoader = ResourceLoader(engine)
+
                     val glbBytes = context.assets.open("college_campus.glb").use { it.readBytes() }
-                    modelViewer.loadModelGlb(ByteBuffer.wrap(glbBytes))
-
-                    val asset = modelViewer.asset
+                    val asset = assetLoader.createAsset(ByteBuffer.wrap(glbBytes))
                         ?: throw IllegalStateException("Filament could not parse college_campus.glb")
 
+                    resourceLoader.loadResources(asset)
+                    asset.releaseSourceData()
+                    scene.addEntities(asset.entities)
+
+                    // Normalize campus root transform: center at (0,0,0), scale = 12f / maxExtent (based on buildings)
+                    val tm = engine.transformManager
+                    val rm = engine.renderableManager
                     val bbox = asset.boundingBox
                     val center = bbox.center
                     val half = bbox.halfExtent
-                    val maxExtent = maxOf(half[0] * 2f, half[1] * 2f, half[2] * 2f).coerceAtLeast(0.001f)
-                    val scale = 12f / maxExtent
+                    // Normalize using core campus span (~156m) so the 12 buildings fill the viewport nicely
+                    val maxExtent = minOf(maxOf(half[0] * 2f, half[2] * 2f), 160f).coerceAtLeast(10f)
+                    val scale = 12.0f / maxExtent
 
-                    val tm = engine.transformManager
                     val rootInst = tm.getInstance(asset.root)
-                    val transform = FloatArray(16)
-                    Matrix.setIdentityM(transform, 0)
-                    Matrix.scaleM(transform, 0, scale, scale, scale)
-                    Matrix.translateM(transform, 0, -center[0], -center[1], -center[2])
-                    tm.setTransform(rootInst, transform)
+                    val rootTransform = FloatArray(16)
+                    Matrix.setIdentityM(rootTransform, 0)
+                    Matrix.scaleM(rootTransform, 0, scale, scale, scale)
+                    Matrix.translateM(rootTransform, 0, -center[0], -bbox.center[1] + half[1] * 0.4f, -center[2])
+                    tm.setTransform(rootInst, rootTransform)
 
-                    var downX = 0f
-                    var downY = 0f
-                    surfaceView.setOnTouchListener { _, event ->
-                        when (event.actionMasked) {
-                            MotionEvent.ACTION_DOWN -> {
-                                downX = event.x
-                                downY = event.y
-                                if (scheduleAlertVisible) {
-                                    onDismissScheduleAlert()
-                                }
-                            }
-                            MotionEvent.ACTION_UP -> {
-                                val dist = hypot(event.x - downX, event.y - downY)
-                                if (dist < 18f) {
-                                    val tappedId = projectedPins.entries
-                                        .minByOrNull { hypot(it.value.x - event.x, it.value.y - event.y) }
-                                        ?.takeIf { hypot(it.value.x - event.x, it.value.y - event.y) < 110f }
-                                        ?.key
-                                    if (tappedId != null) {
-                                        buildings.find { it.id == tappedId }?.let { onSelectBuilding(it) }
-                                    }
-                                }
+                    // Extract REAL runtime world-space roof point (centerX, maxY + 0.35f, centerZ) from each GLB mesh node!
+                    val realRoofs = mutableMapOf<Int, FloatArray>()
+                    val nodeBox = FilamentBox()
+                    val worldM = FloatArray(16)
+                    val roofOut = FloatArray(4)
+                    for (bld in buildings) {
+                        val entity = asset.getFirstEntityByName(bld.glbMeshName)
+                        if (entity != 0) {
+                            val rInst = rm.getInstance(entity)
+                            val tInst = tm.getInstance(entity)
+                            if (rInst != 0 && tInst != 0) {
+                                rm.getAxisAlignedBoundingBox(rInst, nodeBox)
+                                tm.getWorldTransform(tInst, worldM)
+                                val localTop = floatArrayOf(
+                                    nodeBox.center[0],
+                                    nodeBox.center[1] + nodeBox.halfExtent[1],
+                                    nodeBox.center[2],
+                                    1f
+                                )
+                                Matrix.multiplyMV(roofOut, 0, worldM, 0, localTop, 0)
+                                realRoofs[bld.id] = floatArrayOf(roofOut[0], roofOut[1] + 0.35f, roofOut[2])
                             }
                         }
-                        if (!isAerialMode) {
-                            modelViewer.onTouchEvent(event)
-                        }
-                        true
                     }
 
-                    glbErrorMessage = null
-                    filamentState = FilamentCampusState(
+                    val uiHelper = UiHelper(UiHelper.ContextErrorPolicy.DONT_CHECK)
+                    val createdHolder = NativeFilamentHolder(
                         surfaceView = surfaceView,
-                        modelViewer = modelViewer,
-                        manipulator = manipulator,
-                        modelCenter = center.copyOf(),
-                        modelScale = scale,
-                        currentRootMatrix = transform
+                        engine = engine,
+                        renderer = renderer,
+                        scene = scene,
+                        view = view,
+                        camera = camera,
+                        cameraEntity = cameraEntity,
+                        sunEntity = sunEntity,
+                        skybox = skybox,
+                        indirectLight = indirectLight,
+                        uiHelper = uiHelper,
+                        materialProvider = materialProvider,
+                        assetLoader = assetLoader,
+                        resourceLoader = resourceLoader,
+                        asset = asset,
+                        buildingWorldRoofs = realRoofs
                     )
+
+                    uiHelper.renderCallback = object : UiHelper.RendererCallback {
+                        override fun onNativeWindowChanged(surface: Surface) {
+                            if (createdHolder.isDestroyed) return
+                            createdHolder.swapChain?.let { engine.destroySwapChain(it) }
+                            createdHolder.swapChain = engine.createSwapChain(surface)
+                        }
+
+                        override fun onDetachedFromSurface() {
+                            if (createdHolder.isDestroyed) return
+                            createdHolder.swapChain?.let {
+                                engine.destroySwapChain(it)
+                                engine.flushAndWait()
+                                createdHolder.swapChain = null
+                            }
+                        }
+
+                        override fun onResized(width: Int, height: Int) {
+                            if (createdHolder.isDestroyed) return
+                            view.viewport = Viewport(0, 0, width, height)
+                        }
+                    }
+                    uiHelper.attachTo(surfaceView)
+
+                    glbErrorMessage = null
+                    holder = createdHolder
                 } catch (t: Throwable) {
                     glbErrorMessage = "${t::class.java.simpleName}: ${t.message ?: "Unknown Filament error"}"
                     onGlbLoadFailed()
@@ -399,9 +508,9 @@ fun Campus3DSceneScreen(
             }
         )
 
-        // 2. Interactive 3D Building Pin Overlay:
-        //    - In 3D Orbit View: ONLY selected building's floating pin ("مبنى 01 ↓")
-        //    - In 90° Aerial Map Mode: ALL 14 clickable badges ("01".."12", "الكافتيريا", "المكتبة")
+        // 2. Real-Mesh-Projected Building Pins:
+        //    - 3D Orbit View: ONLY selected building's floating pin ("مبنى 01 ↓")
+        //    - 86° Aerial Map Mode: ALL 14 clickable pills projected from their actual GLB mesh bounding boxes!
         if (glbErrorMessage == null) {
             if (isAerialMode) {
                 buildings.forEach { bld ->
@@ -413,7 +522,7 @@ fun Campus3DSceneScreen(
                         else -> bld.id.toString().padStart(2, '0')
                     }
                     val halfW = with(density) { (if (bld.id >= 13) 34.dp else 18.dp).roundToPx() }
-                    val halfH = with(density) { 18.dp.roundToPx() }
+                    val halfH = with(density) { 16.dp.roundToPx() }
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
@@ -422,9 +531,9 @@ fun Campus3DSceneScreen(
                     ) {
                         Surface(
                             shape = RoundedCornerShape(10.dp),
-                            color = if (isSel) NeonCyan else Color.Black.copy(alpha = 0.80f),
+                            color = if (isSel) NeonCyan else Color.Black.copy(alpha = 0.82f),
                             modifier = Modifier.border(
-                                width = if (isSel) 2.dp else 1.dp,
+                                width = if (isSel) 2.dp else 1.2.dp,
                                 color = if (isSel) NeonEmerald else bld.tacticalColor,
                                 shape = RoundedCornerShape(10.dp)
                             )
@@ -445,7 +554,7 @@ fun Campus3DSceneScreen(
                 val selPos = projectedPins[selectedBuilding.id]
                 if (selPos != null) {
                     val halfW = with(density) { 44.dp.roundToPx() }
-                    val offsetH = with(density) { 54.dp.roundToPx() }
+                    val offsetH = with(density) { 52.dp.roundToPx() }
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier.offset {
@@ -454,7 +563,7 @@ fun Campus3DSceneScreen(
                     ) {
                         Surface(
                             shape = RoundedCornerShape(12.dp),
-                            color = Color.Black.copy(alpha = 0.84f),
+                            color = Color.Black.copy(alpha = 0.85f),
                             modifier = Modifier.border(1.8.dp, NeonCyan, RoundedCornerShape(12.dp))
                         ) {
                             Text(
@@ -515,7 +624,7 @@ fun Campus3DSceneScreen(
             }
         }
 
-        // 3. Top Tactical HUD Bar (Mini-Radar + 90° Aerial Toggle + Camera Controls)
+        // 3. Top Tactical HUD Bar (Mini-Radar + 86° Aerial Map Toggle + Camera Controls)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -544,11 +653,16 @@ fun Campus3DSceneScreen(
                         .border(1.dp, NeonCyan.copy(alpha = 0.4f), RoundedCornerShape(18.dp))
                         .padding(horizontal = 6.dp, vertical = 2.dp)
                 ) {
-                    // 90° Top-Down Interactive Aerial Map Toggle
                     IconButton(
                         onClick = {
                             isAerialMode = !isAerialMode
-                            if (isAerialMode) autoOrbit = false
+                            if (isAerialMode) {
+                                autoOrbit = false
+                            } else {
+                                targetPitchDeg = 42f
+                                targetYawDeg = 36f
+                                targetDistance = 13.5f
+                            }
                         },
                         modifier = Modifier
                             .size(38.dp)
@@ -556,7 +670,7 @@ fun Campus3DSceneScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Default.Map,
-                            contentDescription = "خريطة جوية 90 درجة",
+                            contentDescription = "خريطة جوية علوية",
                             tint = if (isAerialMode) NeonEmerald else NeonCyan
                         )
                     }
@@ -576,9 +690,7 @@ fun Campus3DSceneScreen(
                         )
                     }
                     IconButton(
-                        onClick = {
-                            if (!isAerialMode) filamentState?.manipulator?.scroll(0, 0, -2.0f)
-                        },
+                        onClick = { targetDistance = (targetDistance - 2.0f).coerceIn(5.5f, 22.0f) },
                         modifier = Modifier.size(38.dp)
                     ) {
                         Icon(
@@ -588,9 +700,7 @@ fun Campus3DSceneScreen(
                         )
                     }
                     IconButton(
-                        onClick = {
-                            if (!isAerialMode) filamentState?.manipulator?.scroll(0, 0, 2.0f)
-                        },
+                        onClick = { targetDistance = (targetDistance + 2.0f).coerceIn(5.5f, 22.0f) },
                         modifier = Modifier.size(38.dp)
                     ) {
                         Icon(
@@ -603,9 +713,11 @@ fun Campus3DSceneScreen(
                         onClick = {
                             autoOrbit = false
                             isAerialMode = false
-                            filamentState?.let { st ->
-                                st.manipulator.jumpToBookmark(st.manipulator.homeBookmark)
-                            }
+                            targetYawDeg = 36f
+                            targetPitchDeg = 42f
+                            targetDistance = 13.5f
+                            focusWorldX = 0f
+                            focusWorldZ = 0f
                         },
                         modifier = Modifier.size(38.dp)
                     ) {
@@ -693,7 +805,6 @@ fun Campus3DSceneScreen(
                 )
             }
 
-            // Collapsible Schedule Reminder Banner (dismissible via X or touching the 3D viewport)
             if (scheduleAlertVisible) {
                 Spacer(modifier = Modifier.height(6.dp))
                 val hall124 = halls.find { it.rawNumber == "124" } ?: activeHall

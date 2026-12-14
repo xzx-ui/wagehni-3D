@@ -275,7 +275,7 @@ fun AerialDropOverlay(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
                                 imageVector = Icons.Default.FlightLand,
@@ -288,7 +288,9 @@ fun AerialDropOverlay(
                                 text = "الهبوط السينمائي الجوي التكتيكي",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
-                                color = TacticalTextPrimary
+                                color = TacticalTextPrimary,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                         Spacer(modifier = Modifier.height(4.dp))
@@ -301,9 +303,11 @@ fun AerialDropOverlay(
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
-                                text = "Target Stability ±0.5m • ثبات الهدف الموجه",
+                                text = "ثبات الهدف الموجه • ±0.5m",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = NeonEmerald
+                                color = NeonEmerald,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }

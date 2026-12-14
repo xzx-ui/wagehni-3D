@@ -307,7 +307,7 @@ object CampusRepository {
         CampusBuilding(7, "Building_07", "مبنى 07", "مبنى 07 - ورش الإلكترونيات وذكرى", 2, 2, "زمردي", NeonEmerald, "ورش الإلكترونيات ومعمل PLC وقرطاسية ذكرى", 0.52f, -0.82f, 0.34f, 0.22f, 30f, 0.85f, 33, 60),
         CampusBuilding(8, "Building_08", "مبنى 08", "مبنى 08 - التحكم الآلي والكهربائية", 2, 2, "أزرق", OceanBlue, "معامل التحكم الآلي MATLAB والهندسة الكهربائية", 0.52f, -0.49f, 0.34f, 0.22f, 50f, 0.62f, 31, 47),
         CampusBuilding(9, "Building_09", "مبنى 09", "مبنى 09 - قسم التقنية الإلكترونية", 2, 2, "ذهبي", TacticalGold, "رئاسة قسم التقنية الإلكترونية ومعمل المشاريع", 0.52f, -0.16f, 0.34f, 0.22f, 75f, 0.48f, 29, 39),
-        CampusBuilding(10, "Building_10", "مبنى 10", "مبنى 10 - العيادة وFAB LAB", 2, 2, "بنفسجي", InnovationPurple, "العيادة الطبية والتنسيق الوظيفي ومعمل التصنيع الرقمي FAB LAB", 0.52f, 0.16f, 0.34f, 0.22f, 95f, 0.48f, 37, 45),
+        CampusBuilding(10, "Building_10", "مبنى 10", "مبنى 10 - العيادة و FAB LAB", 2, 2, "بنفسجي", InnovationPurple, "العيادة الطبية والتنسيق الوظيفي ومعمل التصنيع الرقمي FAB LAB", 0.52f, 0.16f, 0.34f, 0.22f, 95f, 0.48f, 37, 45),
         CampusBuilding(11, "Building_11", "مبنى 11", "مبنى 11 - القاعات التدريبية", 2, 2, "فيروزي", NeonCyan, "القاعات التدريبية العامة ومكاتب المدربين", 0.52f, 0.49f, 0.34f, 0.22f, 120f, 0.62f, 34, 50),
         CampusBuilding(12, "Building_12", "مبنى 12", "مبنى 12 - القبول والتسجيل والحاسب", 2, 2, "زمردي", NeonEmerald, "القبول والتسجيل والتدريب التعاوني وقسم تقنية الحاسب", 0.52f, 0.82f, 0.34f, 0.22f, 145f, 0.85f, 42, 65),
         CampusBuilding(13, "Cafeteria", "الكافتيريا", "الكافتيريا ونادي الموهبة / الخيال", 2, 2, "ذهبي", TacticalGold, "الكافتيريا المركزية بالدور الأرضي ونادي الموهبة بالعلوي", 0.0f, 0.14f, 0.28f, 0.24f, 180f, 0.18f, 25, 72),
@@ -510,7 +510,7 @@ object CampusRepository {
 
     fun getWingRenderInfo(hall: CampusHall): WingRenderInfo {
         val sameWing = halls.filter { it.buildingId == hall.buildingId && it.floorNumber == hall.floorNumber }
-            .map { it.rawNumber }
+            .map { if (it.rawNumber.all { ch -> ch.isDigit() }) it.rawNumber else it.code }
         val mid = (sameWing.size + 1) / 2
         val bridges = when (hall.buildingId) {
             1 -> listOf("جسر 01 ↔ 02", "جسر 01 ↔ 12")

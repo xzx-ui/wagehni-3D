@@ -43,7 +43,7 @@ data class WajehniUiState(
     val isContinuousWalkActive: Boolean = false,
     val stepProgressFraction: Float = 0f,
     val corridorYawOffset: Float = 0f,
-    val isArCameraMode: Boolean = true,
+    val isArCameraMode: Boolean = false,
     val isSplitArView: Boolean = true,
     val arWalkedMetersInStep: Float = 0f,
     val isAerialDropActive: Boolean = false,

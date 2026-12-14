@@ -142,24 +142,13 @@ fun Indoor3DWalkthroughScene(
                 PackageManager.PERMISSION_GRANTED
         )
     }
-    var permissionRequestedOnce by remember { mutableStateOf(false) }
 
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         hasCameraPermission = granted
-    }
-
-    // Check permission cleanly before launching so it never prompts repeatedly once granted
-    LaunchedEffect(isArCameraMode) {
-        val currentlyGranted = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.CAMERA
-        ) == PackageManager.PERMISSION_GRANTED
-        hasCameraPermission = currentlyGranted
-        if (isArCameraMode && !currentlyGranted && !permissionRequestedOnce) {
-            permissionRequestedOnce = true
-            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+        if (granted && !isArCameraMode) {
+            onToggleArCameraMode()
         }
     }
 
@@ -284,10 +273,10 @@ fun Indoor3DWalkthroughScene(
                 }
             }
 
-            // Arrival / Target Floating Sign
+            // Arrival / Target Floating Sign (single clean title, no duplication)
             if (currentStep.stage == StepStage.ARRIVAL || liveCameraVisible) {
                 val badgeW = 300f
-                val badgeH = 82f
+                val badgeH = 78f
                 val badgeLeft = (vpX - badgeW * 0.5f).coerceIn(16f, w - badgeW - 16f)
                 val badgeTop = if (liveCameraVisible) h * 0.37f else (vpY - 125f).coerceAtLeast(110f)
                 drawRoundRect(
@@ -304,20 +293,26 @@ fun Indoor3DWalkthroughScene(
                     style = Stroke(width = 2.2f)
                 )
                 drawContext.canvas.nativeCanvas.apply {
+                    val primaryTitle = activeHall.code
                     signPaint.color = NeonEmerald.toArgb()
-                    signPaint.textSize = 22f
+                    var sz = 22f
+                    signPaint.textSize = sz
+                    while (signPaint.measureText(primaryTitle) > badgeW - 24f && sz > 12f) {
+                        sz -= 1f
+                        signPaint.textSize = sz
+                    }
                     drawText(
-                        "${activeHall.code} • ${activeHall.officialName.take(26)}",
+                        primaryTitle,
                         badgeLeft + badgeW * 0.5f,
                         badgeTop + 34f,
                         signPaint
                     )
                     signPaint.color = TacticalGold.toArgb()
-                    signPaint.textSize = 18f
+                    signPaint.textSize = 17f
                     drawText(
                         "${activeHall.buildingName} • ${activeHall.floorLabel}",
                         badgeLeft + badgeW * 0.5f,
-                        badgeTop + 64f,
+                        badgeTop + 62f,
                         signPaint
                     )
                 }
@@ -388,7 +383,12 @@ fun Indoor3DWalkthroughScene(
                 ) {
                     Button(
                         onClick = {
-                            if (hasCameraPermission) {
+                            val granted = ContextCompat.checkSelfPermission(
+                                context,
+                                Manifest.permission.CAMERA
+                            ) == PackageManager.PERMISSION_GRANTED
+                            hasCameraPermission = granted
+                            if (granted) {
                                 onToggleArCameraMode()
                             } else {
                                 cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
@@ -800,24 +800,39 @@ private fun DrawScope.drawArchitecturalScene(
             drawRect(if (highlightEndDoor) NeonEmerald.copy(alpha = 0.85f) else doorGrey, Offset(endDoorLeft, endDoorTop), Size(endDoorW, endDoorH))
             drawRect(glassBlue, Offset(endDoorLeft + endDoorW * 0.28f, endDoorTop + endDoorH * 0.16f), Size(endDoorW * 0.44f, endDoorH * 0.24f))
 
-            // End-wall plaque: shows target only when end door IS target; otherwise shows corridor/exit sign
-            val plaqueW = (bR - bL) * 0.82f
+            // End-wall plaque: ONE clean centered title with auto-scaling (never duplicates or overflows!)
+            val plaqueW = (bR - bL) * 0.84f
             val plaqueH = 26f
             val plaqueTop = (endDoorTop - plaqueH - 6f).coerceAtLeast(bT + 4f)
             drawRoundRect(Color(0xFF1E293B), Offset(vpX - plaqueW * 0.5f, plaqueTop), Size(plaqueW, plaqueH), CornerRadius(5f, 5f))
             drawRoundRect(if (highlightEndDoor) NeonEmerald else Color(0xFF64748B), Offset(vpX - plaqueW * 0.5f, plaqueTop), Size(plaqueW, plaqueH), CornerRadius(5f, 5f), style = Stroke(width = 1.5f))
             drawContext.canvas.nativeCanvas.apply {
                 signPaint.color = android.graphics.Color.WHITE
-                signPaint.textSize = 14f
-                val endLabel = if (!targetIsOnSideWall) {
-                    "${activeHall.code} • ${activeHall.officialName.take(18)}"
-                } else {
-                    "مخرج الممر • ${wingInfo.buildingLabel}"
+                val endLabel = if (!targetIsOnSideWall) activeHall.code else "مخرج الممر"
+                var ts = 15f
+                signPaint.textSize = ts
+                while (signPaint.measureText(endLabel) > plaqueW - 14f && ts > 9f) {
+                    ts -= 1f
+                    signPaint.textSize = ts
                 }
                 drawText(endLabel, vpX, plaqueTop + 18f, signPaint)
             }
 
-            // Acoustic Ceiling Grid + Glowing White Rectangular Fluorescent Lights + Side Recessed Doors
+            // Visible Floor Tile Perspective Grid Lines (converging longitudinal + transverse grout lines)
+            val groutColor = Color(0xFFA29C92)
+            for (g in 1..3) {
+                val frac = g / 4f
+                drawLine(groutColor, Offset(w * frac, h), Offset(bL + (bR - bL) * frac, bB), strokeWidth = 1.3f)
+            }
+            for (i in 1..6) {
+                val ft = (i / 6f).let { it * it }
+                val fy = bB + (h - bB) * ft
+                val flX = bL * (1f - ft)
+                val frX = bR + (w - bR) * ft
+                drawLine(groutColor, Offset(flX, fy), Offset(frX, fy), strokeWidth = 1.3f)
+            }
+
+            // Acoustic Ceiling Grid + Glowing White Rectangular Fluorescent Lights + Extruded Recessed Doors
             for (i in 1..5) {
                 val rawT = ((i / 5.5f) + stepProgress * 0.12f).coerceIn(0.12f, 0.96f)
                 val t = rawT * rawT
@@ -828,11 +843,11 @@ private fun DrawScope.drawArchitecturalScene(
 
                 // Acoustic grid transverse line & glowing white rectangular fluorescent fixture
                 drawLine(Color(0xFFD5D1C8), Offset(sL, sT), Offset(sR, sT), strokeWidth = 1.2f)
-                val lightW = (sR - sL) * 0.34f
-                drawRect(Color.White, Offset((sL + sR - lightW) * 0.5f, sT + 3f), Size(lightW, 7f + 7f * t))
+                val lightW = (sR - sL) * 0.36f
+                drawRect(Color.White, Offset((sL + sR - lightW) * 0.5f, sT + 3f), Size(lightW, 8f + 7f * t))
 
-                if (doors.isNotEmpty() && i <= 4) {
-                    val doorCode = doors[(i - 1) % doors.size]
+                if (doors.isNotEmpty() && i <= doors.size) {
+                    val doorCode = doors[i - 1]
                     val isTarget = doorCode == activeHall.rawNumber || doorCode == activeHall.code
                     val nextT = (rawT + 0.14f).coerceAtMost(0.99f).let { it * it }
                     val dRN = bR + (w - bR) * nextT
@@ -840,23 +855,30 @@ private fun DrawScope.drawArchitecturalScene(
                     val dTop = sT + (sB - sT) * 0.22f
                     val dTopN = bT * (1f - nextT) + (dBN - bT * (1f - nextT)) * 0.22f
 
+                    // Extruded outer recessed door jam shadow + door leaf
+                    val framePath = Path().apply {
+                        moveTo(sR - 4f, dTop - 4f); lineTo(dRN + 4f, dTopN - 4f); lineTo(dRN + 4f, dBN); lineTo(sR - 4f, sB); close()
+                    }
+                    drawPath(framePath, Color(0xFF525D6A))
+
                     val doorPath = Path().apply {
                         moveTo(sR, dTop); lineTo(dRN, dTopN); lineTo(dRN, dBN); lineTo(sR, sB); close()
                     }
-                    drawPath(doorPath, if (isTarget) NeonEmerald.copy(alpha = 0.85f) else doorGrey)
-                    drawPath(doorPath, Color(0xFF475569), style = Stroke(width = 2.5f))
+                    drawPath(doorPath, if (isTarget) NeonEmerald.copy(alpha = 0.88f) else doorGrey)
+                    drawPath(doorPath, Color(0xFF334155), style = Stroke(width = 2.5f))
 
-                    // Small glass vision window in door
+                    // Small glass vision window + silver handle in door
                     val winX = (sR + dRN) * 0.5f
-                    val winY = (dTop + dTopN) * 0.5f + (sB - dTop) * 0.28f
+                    val winY = (dTop + dTopN) * 0.5f + (sB - dTop) * 0.26f
                     drawRect(glassBlue, Offset(winX - 10f * t, winY), Size(20f * t, 22f * t))
+                    drawLine(Color(0xFFE2E8F0), Offset(sR + (dRN - sR) * 0.22f, (dTop + sB) * 0.55f), Offset(sR + (dRN - sR) * 0.22f, (dTop + sB) * 0.65f), strokeWidth = 3f)
 
                     // Legible Room Number Plaque above door
                     val px = (sR + dRN) * 0.5f
                     val py = (dTop + dTopN) * 0.5f - 8f
                     drawContext.canvas.nativeCanvas.apply {
                         doorLabelPaint.color = if (isTarget) NeonEmerald.toArgb() else android.graphics.Color.BLACK
-                        doorLabelPaint.textSize = (16f + 16f * t)
+                        doorLabelPaint.textSize = (14f + 14f * t)
                         drawText(doorCode, px, py, doorLabelPaint)
                     }
                 }
