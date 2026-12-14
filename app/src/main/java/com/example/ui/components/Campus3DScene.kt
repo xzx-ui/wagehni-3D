@@ -4,6 +4,8 @@ import android.annotation.SuppressLint
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.webkit.JavascriptInterface
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.animation.core.LinearEasing
@@ -108,6 +110,7 @@ fun Campus3DSceneScreen(
     compass: CompassTelemetry,
     showIotLiveOverlay: Boolean,
     showGlbModel: Boolean,
+    glbLoadFailed: Boolean,
     onlyWheelchairAccessible: Boolean,
     scheduleAlertVisible: Boolean,
     onSelectBuilding: (CampusBuilding) -> Unit,
@@ -115,6 +118,7 @@ fun Campus3DSceneScreen(
     onSelectFloorFilter: (Int?) -> Unit,
     onToggleIotOverlay: () -> Unit,
     onToggleGlbModel: () -> Unit,
+    onGlbLoadFailed: () -> Unit,
     onToggleWheelchair: () -> Unit,
     onDismissScheduleAlert: () -> Unit,
     onOpenRadarPopup: () -> Unit,
@@ -173,14 +177,11 @@ fun Campus3DSceneScreen(
     }
 
     val tacticalBg = remember { Color(0xFF0B111A) }
+    var isGlbReady by remember { mutableStateOf(false) }
+
     Box(modifier = modifier.fillMaxSize().background(tacticalBg)) {
-        if (showGlbModel) {
-            GlbCampusModelWebView(
-                selectedBuilding = selectedBuilding,
-                onBuildingMeshTapped = onSelectBuildingByMeshName,
-                modifier = Modifier.fillMaxSize()
-            )
-        } else {
+        // Always keep procedural 3D Canvas ready as fallback so screen is NEVER blank
+        if (!showGlbModel || !isGlbReady || glbLoadFailed) {
         // 1. Native 3D Isometric / Perspective Canvas Engine
         Canvas(
             modifier = Modifier
@@ -482,6 +483,20 @@ fun Campus3DSceneScreen(
                 }
             }
         }
+        }
+
+        // Primary Real Blender 3D GLB Campus Viewport (overlaid once ready, safe fallback on error)
+        if (showGlbModel && !glbLoadFailed) {
+            GlbCampusModelWebView(
+                selectedBuilding = selectedBuilding,
+                onBuildingMeshTapped = onSelectBuildingByMeshName,
+                onGlbReady = { isGlbReady = true },
+                onGlbError = {
+                    isGlbReady = false
+                    onGlbLoadFailed()
+                },
+                modifier = Modifier.fillMaxSize()
+            )
         }
 
         // 2. Top Tactical HUD Bar (Mini-Radar + Camera/Layer Controls)
@@ -912,6 +927,8 @@ fun Campus3DSceneScreen(
 private fun GlbCampusModelWebView(
     selectedBuilding: CampusBuilding,
     onBuildingMeshTapped: (String) -> Unit,
+    onGlbReady: () -> Unit,
+    onGlbError: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val html = remember {
@@ -920,57 +937,121 @@ private fun GlbCampusModelWebView(
         <html>
         <head>
           <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-          <script type="module" src="https://ajax.googleapis.com/ajax/libs/model-viewer/3.5.0/model-viewer.min.js"></script>
+          <script type="importmap">
+            {
+              "imports": {
+                "three": "https://unpkg.com/three@0.165.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.165.0/examples/jsm/"
+              }
+            }
+          </script>
           <style>
             html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #0B111A; overflow: hidden; }
-            model-viewer { width: 100%; height: 100%; background-color: #0B111A; --poster-color: #0B111A; }
+            canvas { display: block; width: 100%; height: 100%; }
           </style>
         </head>
         <body>
-          <model-viewer id="mv"
-            src="file:///android_asset/college_campus.glb"
-            camera-controls
-            touch-action="pan-y"
-            min-camera-orbit="auto 5deg auto"
-            max-camera-orbit="auto 85deg auto"
-            camera-orbit="35deg 58deg 135m"
-            exposure="0.72"
-            shadow-intensity="0.85"
-            environment-intensity="0.55"
-            tone-mapping="neutral">
-          </model-viewer>
-          <script>
-            const mv = document.getElementById('mv');
-            // Building 3D XZ bounds (Y-up in glTF: Blender Y -> -Z in glTF)
-            const boxes = [
-              { name: 'Building_06', x: -18, z: -50 },
-              { name: 'Building_05', x: -18, z: -30 },
-              { name: 'Building_04', x: -18, z: -10 },
-              { name: 'Building_03', x: -18, z:  10 },
-              { name: 'Building_02', x: -18, z:  30 },
-              { name: 'Building_01', x: -18, z:  50 },
-              { name: 'Building_07', x:  18, z: -50 },
-              { name: 'Building_08', x:  18, z: -30 },
-              { name: 'Building_09', x:  18, z: -10 },
-              { name: 'Building_10', x:  18, z:  10 },
-              { name: 'Building_11', x:  18, z:  30 },
-              { name: 'Building_12', x:  18, z:  50 },
-              { name: 'Library',     x:   0, z: -50 },
-              { name: 'Cafeteria',   x:   0, z:   8 }
-            ];
-            mv.addEventListener('click', (ev) => {
-              const hit = mv.positionAndNormalFromPoint(ev.clientX, ev.clientY);
-              if (!hit) return;
-              const p = hit.position;
-              let best = null, bestD = 1e9;
-              for (const b of boxes) {
-                const d = Math.hypot(p.x - b.x, p.z - b.z);
-                if (d < bestD && d < 12.0) { bestD = d; best = b.name; }
+          <script type="module">
+            import * as THREE from 'three';
+            import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+            import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+            const failTimer = setTimeout(() => {
+              if (!window.__glbLoaded && window.WajehniBridge) {
+                window.WajehniBridge.onGlbError();
               }
-              if (best && window.WajehniBridge) {
-                window.WajehniBridge.onBuildingTapped(best);
+            }, 7000);
+
+            const scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x0B111A);
+
+            const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 500);
+            camera.position.set(62, 58, 95);
+
+            const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+            renderer.toneMapping = THREE.ACESFilmicToneMapping;
+            renderer.toneMappingExposure = 0.92;
+            document.body.appendChild(renderer.domElement);
+
+            // Calibrated Ambient + Hemisphere + Directional Lighting (no blown-out highlights)
+            const hemi = new THREE.HemisphereLight(0xdbeafe, 0x263244, 0.85);
+            scene.add(hemi);
+            const dir = new THREE.DirectionalLight(0xfff5e6, 1.35);
+            dir.position.set(60, 95, 50);
+            scene.add(dir);
+            const fill = new THREE.DirectionalLight(0x88ccff, 0.45);
+            fill.position.set(-55, 40, -60);
+            scene.add(fill);
+
+            const controls = new OrbitControls(camera, renderer.domElement);
+            controls.enableDamping = true;
+            controls.dampingFactor = 0.08;
+            controls.minPolarAngle = THREE.MathUtils.degToRad(5);
+            controls.maxPolarAngle = THREE.MathUtils.degToRad(85);
+            controls.minDistance = 24;
+            controls.maxDistance = 260;
+            controls.target.set(0, 4, 0);
+
+            const selectableMeshes = [];
+            const loader = new GLTFLoader();
+            loader.load(
+              'https://wajehni.local/college_campus.glb',
+              (gltf) => {
+                const root = gltf.scene;
+                root.traverse((obj) => {
+                  if (obj.isMesh) {
+                    const n = obj.name || (obj.parent ? obj.parent.name : '');
+                    if (/^(Building_\d\d|Cafeteria|Library)/i.test(n)) {
+                      selectableMeshes.push(obj);
+                    }
+                  }
+                });
+                scene.add(root);
+                window.__glbLoaded = true;
+                clearTimeout(failTimer);
+                if (window.WajehniBridge) window.WajehniBridge.onGlbReady();
+              },
+              undefined,
+              () => {
+                clearTimeout(failTimer);
+                if (window.WajehniBridge) window.WajehniBridge.onGlbError();
+              }
+            );
+
+            const raycaster = new THREE.Raycaster();
+            const pointer = new THREE.Vector2();
+            renderer.domElement.addEventListener('click', (ev) => {
+              const rect = renderer.domElement.getBoundingClientRect();
+              pointer.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
+              pointer.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
+              raycaster.setFromCamera(pointer, camera);
+              const hits = raycaster.intersectObjects(selectableMeshes, true);
+              if (hits.length > 0 && window.WajehniBridge) {
+                let obj = hits[0].object;
+                while (obj && !/^(Building_\d\d|Cafeteria|Library)/i.test(obj.name)) {
+                  obj = obj.parent;
+                }
+                if (obj) {
+                  const match = obj.name.match(/^(Building_\d\d|Cafeteria|Library)/i);
+                  if (match) window.WajehniBridge.onBuildingTapped(match[1]);
+                }
               }
             });
+
+            window.addEventListener('resize', () => {
+              camera.aspect = window.innerWidth / window.innerHeight;
+              camera.updateProjectionMatrix();
+              renderer.setSize(window.innerWidth, window.innerHeight);
+            });
+
+            function animate() {
+              requestAnimationFrame(animate);
+              controls.update();
+              renderer.render(scene, camera);
+            }
+            animate();
           </script>
         </body>
         </html>
@@ -981,21 +1062,62 @@ private fun GlbCampusModelWebView(
         modifier = modifier,
         factory = { context ->
             WebView(context).apply {
+                setBackgroundColor(android.graphics.Color.parseColor("#0B111A"))
                 settings.javaScriptEnabled = true
+                settings.domStorageEnabled = true
                 settings.allowFileAccess = true
-                settings.allowFileAccessFromFileURLs = true
-                settings.allowUniversalAccessFromFileURLs = true
-                webViewClient = WebViewClient()
+                webViewClient = object : WebViewClient() {
+                    override fun shouldInterceptRequest(
+                        view: WebView?,
+                        request: WebResourceRequest?
+                    ): WebResourceResponse? {
+                        val url = request?.url?.toString() ?: return null
+                        if (url.startsWith("https://wajehni.local/college_campus.glb")) {
+                            return try {
+                                val stream = context.assets.open("college_campus.glb")
+                                WebResourceResponse(
+                                    "model/gltf-binary",
+                                    null,
+                                    200,
+                                    "OK",
+                                    mapOf("Access-Control-Allow-Origin" to "*"),
+                                    stream
+                                )
+                            } catch (_: Exception) {
+                                post { onGlbError() }
+                                null
+                            }
+                        }
+                        if (url == "https://wajehni.local/viewer.html") {
+                            return WebResourceResponse(
+                                "text/html",
+                                "UTF-8",
+                                html.byteInputStream(Charsets.UTF_8)
+                            )
+                        }
+                        return super.shouldInterceptRequest(view, request)
+                    }
+                }
                 addJavascriptInterface(
                     object {
                         @JavascriptInterface
                         fun onBuildingTapped(meshName: String) {
                             post { onBuildingMeshTapped(meshName) }
                         }
+
+                        @JavascriptInterface
+                        fun onGlbReady() {
+                            post { onGlbReady() }
+                        }
+
+                        @JavascriptInterface
+                        fun onGlbError() {
+                            post { onGlbError() }
+                        }
                     },
                     "WajehniBridge"
                 )
-                loadDataWithBaseURL("file:///android_asset/", html, "text/html", "UTF-8", null)
+                loadUrl("https://wajehni.local/viewer.html")
             }
         }
     )

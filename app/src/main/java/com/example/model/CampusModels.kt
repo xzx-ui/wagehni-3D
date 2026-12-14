@@ -69,8 +69,6 @@ data class CampusHall(
     val currentLecturer: String,
     val currentTopic: String,
     val isWheelchairAccessible: Boolean,
-    val bleBeaconId: String,
-    val uwbPrecisionMeters: Float,
     val radarAzimuthDeg: Float,
     val steps: List<NavigationStep>,
     val specialtyKeywords: List<String>
@@ -348,8 +346,6 @@ object CampusRepository {
             currentLecturer = lecturer,
             currentTopic = topic,
             isWheelchairAccessible = true,
-            bleBeaconId = "BLE-CTE-${buildingId.toString().padStart(2, '0')}-$rawNumber",
-            uwbPrecisionMeters = 0.4f,
             radarAzimuthDeg = bld.radarAngleDeg,
             steps = CampusRouteGraph.buildRouteSteps(
                 targetBuildingId = buildingId,
@@ -584,58 +580,47 @@ object CampusRepository {
     val roadmapMilestones: List<RoadmapMilestone> = listOf(
         RoadmapMilestone(
             number = "7.1",
-            title = "تحديد المواقع الداخلية الدقيقة",
-            englishSubtitle = "Indoor Micro-Location (BLE Beacons & UWB)",
+            title = "التتبع البصري والحركي عبر الكاميرا",
+            englishSubtitle = "Visual-Inertial Odometry & AR Motion Tracking",
             bulletPoints = listOf(
-                "منارات البلوتوث منخفض الطاقة (BLE Beacons) على زوايا الممرات بدقة تصل إلى 0.5 متر دون GPS.",
-                "تقنية الموجات فوق العريضة (Ultra-Wideband UWB) لإظهار موقع المستخدم كنقطة حية متدفقة."
+                "تتبع خطوات المستخدم واتجاه حركته في الممرات والأدراج عبر حساسات الحركة والبوصلة وبث الكاميرا.",
+                "تحديث فوري للمسافة المتبقية وتوجيهات الانعطاف دون الحاجة إلى GPS أو رموز QR."
             ),
-            statusBadge = "مُفعّل بالمحاكي ±0.4m",
+            statusBadge = "مُفعّل عبر الكاميرا",
             accentColor = NeonCyan
         ),
         RoadmapMilestone(
             number = "7.2",
             title = "الواقع المعزز الحي بالكاميرا",
-            englishSubtitle = "Live AR Navigation Overlay",
+            englishSubtitle = "Live AR Floor-Plane Guidance Overlay",
             bulletPoints = listOf(
-                "رسم أسهم النيون والمسار ثلاثي الأبعاد مباشرة فوق بث كاميرا الهاتف للممر.",
-                "لافتات رقمية طافية فوق أبواب القاعات تعرض اسم المدرب وحالة القاعة اللحظية."
+                "رسم بساط المسار المضيء وأسهم الاتجاه ثلاثية الأبعاد مباشرة فوق بث الكاميرا الحية.",
+                "لافتات رقمية طافية فوق أبواب القاعات تعرض رقم القاعة والتوجيه المباشر."
             ),
             statusBadge = "متاح في شاشة الملاحة",
             accentColor = NeonEmerald
         ),
         RoadmapMilestone(
             number = "7.3",
-            title = "التكامل مع الجداول الدراسية وأنظمة الكلية",
-            englishSubtitle = "SIS / LMS & IoT Occupancy Sensors",
+            title = "المجسم المعماري ثلاثي الأبعاد للحرم",
+            englishSubtitle = "High-Fidelity 3D GLB Campus Twin",
             bulletPoints = listOf(
-                "مزامنة الجدول التدريبي وتنبيه المتدرب قبل المحاضرة بـ 15 دقيقة مع بدء ملاحة فوري.",
-                "تحديثات الإشغال اللحظية عبر حساسات إنترنت الأشياء (IoT Occupancy Sensors)."
+                "نموذج ثلاثي الأبعاد كامل للمباني الـ 12 والمكتبة والكافتيريا والجسور والأدراج.",
+                "إمكانية النقر المباشر على أي مبنى لاستعراض قاعاته والبدء الفوري بالتوجيه."
             ),
-            statusBadge = "متصل بالجدول الذكي",
+            statusBadge = "نموذج GLB حقيقي",
             accentColor = TacticalGold
         ),
         RoadmapMilestone(
             number = "7.4",
-            title = "المساعد الصوتي التكتيكي باللغة العربية",
-            englishSubtitle = "Arabic Voice Guided Navigation & Live AI",
+            title = "التوجيه الصوتي التكتيكي باللغة العربية",
+            englishSubtitle = "Arabic Turn-by-Turn Voice Guidance",
             bulletPoints = listOf(
-                "توجيه صوتي ناطق باللغة العربية الفصحى ينبه المتدرب بالمسافات والانعطافات أثناء المشي.",
-                "تكامل مع محركات Gemini للتفكير العميق والبحث المباشر والمحادثة الصوتية."
+                "توجيه صوتي ناطق باللغة العربية الفصحى ينبه المتدرب بالمسافات والانعطافات والجسور أثناء المشي.",
+                "دعم فوري لتبديل المسارات المجهزة للكراسي المتحركة والمصاعد."
             ),
             statusBadge = "مُدمج بالكامل",
             accentColor = InnovationPurple
-        ),
-        RoadmapMilestone(
-            number = "7.5",
-            title = "حجز القاعات ومشاركة المواقع الحية",
-            englishSubtitle = "Live Location Sharing («أنا هنا») & Hall Booking",
-            bulletPoints = listOf(
-                "ميزة «أنا هنا» لمشاركة إحداثيات القاعة والمسار التكتيكي مع الزملاء عبر رابط سريع.",
-                "حجز فوري للقاعات المتاحة للمذاكرة أو الاجتماعات الطلابية."
-            ),
-            statusBadge = "متاح للتجربة الفورية",
-            accentColor = OceanBlue
         )
     )
 }

@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -74,12 +75,10 @@ fun DirectoryScreen(
     searchQuery: String,
     selectedCategory: HallCategory,
     onlyWheelchairAccessible: Boolean,
-    bookedHallCodes: Set<String>,
     onSearchQueryChange: (String) -> Unit,
     onSelectCategory: (HallCategory) -> Unit,
     onToggleWheelchair: () -> Unit,
     onLaunchAerialDrop: (CampusHall) -> Unit,
-    onBookHall: (String) -> Unit,
     onSpeakHallSummary: (CampusHall) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -275,7 +274,10 @@ fun DirectoryScreen(
                 Text(
                     text = "4 خطوات تفصيلية لكل مسار",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = NeonEmerald
+                    color = NeonEmerald,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.wrapContentWidth()
                 )
             }
         }
@@ -283,7 +285,6 @@ fun DirectoryScreen(
         // Filtered Halls Cards
         items(filteredHalls, key = { it.code }) { hall ->
             val bldColor = buildings.find { it.id == hall.buildingId }?.tacticalColor ?: NeonCyan
-            val isBooked = bookedHallCodes.contains(hall.code)
 
             Surface(
                 shape = RoundedCornerShape(18.dp),
@@ -408,7 +409,10 @@ fun DirectoryScreen(
                                 Text(
                                     text = "${hall.steps.size} خطوات تفصيلية",
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = NeonCyan
+                                    color = NeonCyan,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.wrapContentWidth()
                                 )
                             }
                         }
@@ -424,7 +428,7 @@ fun DirectoryScreen(
 
                     Spacer(modifier = Modifier.height(12.dp))
 
-                    // Action Buttons: Drop & Navigate + Book Hall
+                    // Action Button: Drop & Navigate 3D
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxWidth()
@@ -437,7 +441,7 @@ fun DirectoryScreen(
                             ),
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
-                                .weight(1.3f)
+                                .fillMaxWidth()
                                 .testTag("drop_and_navigate_${hall.rawNumber}")
                         ) {
                             Icon(
@@ -449,32 +453,10 @@ fun DirectoryScreen(
                             Text(
                                 text = "هبوط وملاحة 3D",
                                 style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
                             )
-                        }
-
-                        if (hall.isAvailableNow || isBooked) {
-                            OutlinedButton(
-                                onClick = { onBookHall(hall.code) },
-                                enabled = !isBooked,
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("book_hall_button_${hall.rawNumber}")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.EventAvailable,
-                                    contentDescription = null,
-                                    tint = NeonEmerald,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = if (isBooked) "محجوز لك" else "حجز مجاني",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = NeonEmerald
-                                )
-                            }
                         }
                     }
                 }

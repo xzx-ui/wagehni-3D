@@ -21,11 +21,16 @@ data class CompassTelemetry(
     val magneticFieldStrengthUt: Float = 45.2f
 )
 
-class TacticalCompassManager(context: Context) : SensorEventListener {
+class TacticalCompassManager(
+    context: Context,
+    private val onStepDisplacementMeters: ((Float) -> Unit)? = null
+) : SensorEventListener {
 
     private val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
     private val accelerometer: Sensor? = sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
     private val magnetometer: Sensor? = sensorManager?.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD)
+    private val stepDetector: Sensor? = sensorManager?.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR)
+    private var lastAccelStepMs = 0L
 
     private val gravity = FloatArray(3)
     private val geomagnetic = FloatArray(3)
@@ -56,6 +61,9 @@ class TacticalCompassManager(context: Context) : SensorEventListener {
             sensorManager?.registerListener(this, acc, SensorManager.SENSOR_DELAY_UI)
             sensorManager?.registerListener(this, mag, SensorManager.SENSOR_DELAY_UI)
         }
+        stepDetector?.let {
+            sensorManager?.registerListener(this, it, SensorManager.SENSOR_DELAY_UI)
+        }
     }
 
     fun stopListening() {
@@ -80,9 +88,26 @@ class TacticalCompassManager(context: Context) : SensorEventListener {
         if (event == null || manualOverrideActive) return
 
         when (event.sensor.type) {
+            Sensor.TYPE_STEP_DETECTOR -> {
+                onStepDisplacementMeters?.invoke(0.72f)
+                return
+            }
             Sensor.TYPE_ACCELEROMETER -> {
                 System.arraycopy(event.values, 0, gravity, 0, 3)
                 hasGravity = true
+                // Fallback stride detection when hardware STEP_DETECTOR is unavailable
+                if (stepDetector == null) {
+                    val mag = kotlin.math.sqrt(
+                        event.values[0] * event.values[0] +
+                            event.values[1] * event.values[1] +
+                            event.values[2] * event.values[2]
+                    )
+                    val now = System.currentTimeMillis()
+                    if (mag > 12.2f && now - lastAccelStepMs > 480L) {
+                        lastAccelStepMs = now
+                        onStepDisplacementMeters?.invoke(0.72f)
+                    }
+                }
             }
             Sensor.TYPE_MAGNETIC_FIELD -> {
                 System.arraycopy(event.values, 0, geomagnetic, 0, 3)
