@@ -672,14 +672,14 @@ private fun RealCampusWalkVideoPlayer(
             var surface: Surface? = null
             var textureView: TextureView? = null
             var loadedClip: String? = null
-            var videoWidth: Int = 360
-            var videoHeight: Int = 640
+            var clipVideoWidth: Int = 320
+            var clipVideoHeight: Int = 568
 
             fun applyCenterCrop(viewWidth: Int, viewHeight: Int) {
                 val tv = textureView ?: return
-                if (viewWidth <= 0 || viewHeight <= 0 || videoWidth <= 0 || videoHeight <= 0) return
+                if (viewWidth <= 0 || viewHeight <= 0 || clipVideoWidth <= 0 || clipVideoHeight <= 0) return
                 val viewRatio = viewWidth.toFloat() / viewHeight.toFloat()
-                val videoRatio = videoWidth.toFloat() / videoHeight.toFloat()
+                val videoRatio = clipVideoWidth.toFloat() / clipVideoHeight.toFloat()
                 val scaleX: Float
                 val scaleY: Float
                 if (videoRatio > viewRatio) {
@@ -717,8 +717,8 @@ private fun RealCampusWalkVideoPlayer(
                         setVolume(0f, 0f)
                         setOnVideoSizeChangedListener { _, w, h ->
                             if (w > 0 && h > 0) {
-                                videoWidth = w
-                                videoHeight = h
+                                clipVideoWidth = w
+                                clipVideoHeight = h
                                 textureView?.let { applyCenterCrop(it.width, it.height) }
                             }
                         }
