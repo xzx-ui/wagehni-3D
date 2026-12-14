@@ -143,13 +143,15 @@ fun Campus3DSceneScreen(
         tm.setTransform(rootInst, m)
     }
 
-    // 60fps Choreographer render loop for Filament ModelViewer
-    DisposableEffect(filamentState) {
-        val state = filamentState
+    // Single persistent 60fps Choreographer render loop (never double-destroys ModelViewer/ResourceLoader)
+    DisposableEffect(Unit) {
+        var isActive = true
         val choreographer = Choreographer.getInstance()
         val frameCallback = object : Choreographer.FrameCallback {
             override fun doFrame(frameTimeNanos: Long) {
-                if (state != null) {
+                if (!isActive) return
+                val state = filamentState
+                if (state != null && state.surfaceView.isAttachedToWindow) {
                     val sv = state.surfaceView
                     if (sv.width > 0 && sv.height > 0) {
                         val aspect = sv.width.toDouble() / sv.height.toDouble()
@@ -166,12 +168,13 @@ fun Campus3DSceneScreen(
                 choreographer.postFrameCallback(this)
             }
         }
-        if (state != null) {
-            choreographer.postFrameCallback(frameCallback)
-        }
+        choreographer.postFrameCallback(frameCallback)
         onDispose {
+            // Only stop frame callbacks here; ModelViewer's own SurfaceView detach listener
+            // safely tears down ResourceLoader, AssetLoader, and Engine in strict native order.
+            isActive = false
             choreographer.removeFrameCallback(frameCallback)
-            state?.modelViewer?.destroyModel()
+            filamentState = null
         }
     }
 
