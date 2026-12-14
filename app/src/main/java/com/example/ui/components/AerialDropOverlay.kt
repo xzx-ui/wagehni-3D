@@ -123,18 +123,11 @@ fun AerialDropOverlay(
                 )
             }
 
-            // Target Building Roof Footprint scaling up as altitude drops from 280m -> 12m
-            val bldHalfSize = maxR * (0.18f + descentProgress * 0.45f)
-            drawRect(
-                color = targetBuilding.tacticalColor.copy(alpha = 0.20f),
-                topLeft = Offset(center.x - bldHalfSize, center.y - bldHalfSize * 0.75f),
-                size = Size(bldHalfSize * 2f, bldHalfSize * 1.5f)
-            )
-            drawRect(
-                color = targetBuilding.tacticalColor.copy(alpha = 0.85f),
-                topLeft = Offset(center.x - bldHalfSize, center.y - bldHalfSize * 0.75f),
-                size = Size(bldHalfSize * 2f, bldHalfSize * 1.5f),
-                style = Stroke(width = 3f)
+            // Clean Glowing Target Ring (replaced empty wireframe box)
+            drawCircle(
+                color = targetBuilding.tacticalColor.copy(alpha = 0.16f),
+                radius = maxR * 0.42f,
+                center = center
             )
 
             // Outer Circular HUD Ring
@@ -208,6 +201,58 @@ fun AerialDropOverlay(
                 radius = 9f,
                 center = Offset(tapeX, markerY)
             )
+        }
+
+        // 1.5 Clean Center Target Icon & Destination Title inside the Reticle
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier
+                .align(Alignment.Center)
+                .padding(bottom = 44.dp)
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = TacticalDeepNavy.copy(alpha = 0.88f),
+                modifier = Modifier
+                    .size(64.dp)
+                    .border(2.dp, NeonEmerald, CircleShape)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Default.GpsFixed,
+                        contentDescription = null,
+                        tint = NeonEmerald,
+                        modifier = Modifier.size(34.dp)
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = TacticalDeepNavy.copy(alpha = 0.90f),
+                modifier = Modifier.border(1.dp, NeonCyan.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = targetHall.code,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = NeonCyan,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    Text(
+                        text = targetHall.officialName,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TacticalTextPrimary,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
         }
 
         // 2. Top Tactical Telemetry Header (ALT + Target Stability ±0.5m)

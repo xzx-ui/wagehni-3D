@@ -329,7 +329,7 @@ object CampusRepository {
         codeOverride: String? = null
     ): CampusHall {
         val bld = buildings.first { it.id == buildingId }
-        val code = codeOverride ?: "#$rawNumber"
+        val code = codeOverride ?: "قاعة $rawNumber"
         val floorLabel = if (floorNumber == 0) "الدور الأرضي" else "الدور العلوي"
         return CampusHall(
             code = code,
@@ -436,7 +436,7 @@ object CampusRepository {
         hall("628", "النادي العلمي والتقني (Science & Technology Club)", 6, 2, HallCategory.SERVICES, true, sideDoors = listOf("627", "628", "629"), keywords = listOf("نادي", "علمي", "تقني")),
         hall("629", "معمل التدرب الإلكتروني (E-Training Lab)", 6, 2, HallCategory.LABS, true, sideDoors = listOf("628", "629", "630"), keywords = listOf("تدرب إلكتروني", "E-Training")),
         hall("631", "قاعة 631", 6, 2, HallCategory.CLASSROOMS, false, sideDoors = listOf("630", "631")),
-        hall("C2", "التدرب الإلكتروني ومصادر التدريب (ممر الجسر C2)", 6, 2, HallCategory.SERVICES, true, sideDoors = listOf("631", "C2", "721"), keywords = listOf("C2", "مصادر", "جسر"), codeOverride = "#C2"),
+        hall("C2", "التدرب الإلكتروني ومصادر التدريب (ممر الجسر C2)", 6, 2, HallCategory.SERVICES, true, sideDoors = listOf("631", "C2", "721"), keywords = listOf("C2", "مصادر", "جسر"), codeOverride = "ممر C2"),
 
         // Building 07
         hall("701", "قرطاسية ذكرى - خدمات طلابية وطباعة", 7, 0, HallCategory.SERVICES, true, sideDoors = listOf("701", "702"), capacity = "خدمات طلابية", keywords = listOf("قرطاسية", "ذكرى", "طباعة")),

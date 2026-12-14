@@ -349,11 +349,13 @@ fun DirectoryScreen(
 
                     Spacer(modifier = Modifier.height(10.dp))
 
-                    // Telemetry Chips (Capacity, Steps Count, Live Status)
+                    // Telemetry Chips (Capacity, Steps Count, Live Status) — horizontally scrollable to prevent clipping
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
                     ) {
                         // Live Status Pill
                         Surface(
@@ -381,7 +383,8 @@ fun DirectoryScreen(
 
                         Surface(
                             shape = RoundedCornerShape(8.dp),
-                            color = TacticalCardSurface
+                            color = TacticalCardSurface,
+                            modifier = Modifier.wrapContentWidth()
                         ) {
                             Text(
                                 text = "السعة: ${hall.capacityLabel}",
@@ -393,7 +396,8 @@ fun DirectoryScreen(
 
                         Surface(
                             shape = RoundedCornerShape(8.dp),
-                            color = TacticalCardSurface
+                            color = TacticalCardSurface,
+                            modifier = Modifier.wrapContentWidth()
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,

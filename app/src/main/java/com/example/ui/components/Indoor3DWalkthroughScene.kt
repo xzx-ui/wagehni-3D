@@ -142,6 +142,7 @@ fun Indoor3DWalkthroughScene(
                 PackageManager.PERMISSION_GRANTED
         )
     }
+    var permissionRequestedOnce by remember { mutableStateOf(false) }
 
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -149,9 +150,15 @@ fun Indoor3DWalkthroughScene(
         hasCameraPermission = granted
     }
 
-    // Request CAMERA permission proactively when entering AR navigation mode
+    // Check permission cleanly before launching so it never prompts repeatedly once granted
     LaunchedEffect(isArCameraMode) {
-        if (isArCameraMode && !hasCameraPermission) {
+        val currentlyGranted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+        hasCameraPermission = currentlyGranted
+        if (isArCameraMode && !currentlyGranted && !permissionRequestedOnce) {
+            permissionRequestedOnce = true
             cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
         }
     }
@@ -679,7 +686,27 @@ private fun DrawScope.drawArchitecturalScene(
             // Vaulted Concrete Overhanging Canopy
             val roofPath = Path().apply { moveTo(0f, 0f); lineTo(w, 0f); lineTo(bR, bT); lineTo(bL, bT); close() }
             drawPath(roofPath, concreteSand)
-            // Building number sign on facade
+            // Lit Glass Entrance Doorway leading into interior lobby/stairs (replaces black void!)
+            drawRect(Color(0xFFEDE6D8), Offset(bL, bT), Size(bR - bL, bB - bT))
+            // Visible lit interior steps inside lobby
+            for (st in 0..3) {
+                val sy = bB - st * ((bB - bT) * 0.08f)
+                drawLine(Color(0xFFC2B7A3), Offset(bL + 8f, sy), Offset(bR - 8f, sy), strokeWidth = 2f)
+            }
+            // Translucent double glass entrance doors + brushed silver aluminum frame
+            val doorMargin = (bR - bL) * 0.14f
+            val dL = bL + doorMargin
+            val dW = (bR - bL) - doorMargin * 2f
+            val dT = bT + (bB - bT) * 0.16f
+            val dH = bB - dT
+            drawRect(glassBlue.copy(alpha = 0.55f), Offset(dL, dT), Size(dW, dH))
+            drawRect(Color(0xFFA8B0B8), Offset(dL, dT), Size(dW, dH), style = Stroke(width = 4f))
+            // Center mullion & silver push handles
+            drawLine(Color(0xFFA8B0B8), Offset(vpX, dT), Offset(vpX, bB), strokeWidth = 3.5f)
+            drawLine(Color.White.copy(alpha = 0.85f), Offset(vpX - 10f, dT + dH * 0.45f), Offset(vpX - 10f, dT + dH * 0.62f), strokeWidth = 3f)
+            drawLine(Color.White.copy(alpha = 0.85f), Offset(vpX + 10f, dT + dH * 0.45f), Offset(vpX + 10f, dT + dH * 0.62f), strokeWidth = 3f)
+
+            // Building number sign mounted above entrance
             drawRoundRect(Color(0xFF1D3557), Offset(vpX - 58f, bT - 34f), Size(116f, 30f), CornerRadius(6f, 6f))
             drawContext.canvas.nativeCanvas.apply {
                 signPaint.color = android.graphics.Color.WHITE
@@ -754,33 +781,43 @@ private fun DrawScope.drawArchitecturalScene(
             drawPath(leftDado, dadoTile)
             drawPath(rightDado, dadoTile)
 
+            // Determine whether the destination room is already on the side wall (ONLY ONE target door highlighted!)
+            val doors = step.sideDoorsInSegment.ifEmpty { (wingInfo.leftRooms + wingInfo.rightRooms) }.take(4)
+            val targetIsOnSideWall = doors.any { it == activeHall.rawNumber || it == activeHall.code }
+
             // CLOSED END WALL OF CORRIDOR (eliminates empty black void at end of hallway!)
             drawRect(wallTone, Offset(bL, bT), Size(bR - bL, bB - bT))
             drawRect(dadoTile, Offset(bL, bT + (bB - bT) * 0.62f), Size(bR - bL, (bB - bT) * 0.38f))
             drawRect(Color(0xFF9E9689), Offset(bL, bT), Size(bR - bL, bB - bT), style = Stroke(width = 2f))
 
-            // Recessed Target Doorway on End Wall + Destination Plaque Mounted Directly Above Door Frame
+            // End-wall doorway: ONLY highlighted if target is NOT on the side wall; otherwise normal exit door
             val endDoorW = (bR - bL) * 0.34f
             val endDoorH = (bB - bT) * 0.66f
             val endDoorLeft = vpX - endDoorW * 0.5f
             val endDoorTop = bB - endDoorH
+            val highlightEndDoor = !targetIsOnSideWall && step.stage == StepStage.ARRIVAL
             drawRect(Color(0xFF5A6572), Offset(endDoorLeft - 4f, endDoorTop - 4f), Size(endDoorW + 8f, endDoorH + 4f))
-            drawRect(if (step.stage == StepStage.ARRIVAL) NeonEmerald.copy(alpha = 0.85f) else doorGrey, Offset(endDoorLeft, endDoorTop), Size(endDoorW, endDoorH))
+            drawRect(if (highlightEndDoor) NeonEmerald.copy(alpha = 0.85f) else doorGrey, Offset(endDoorLeft, endDoorTop), Size(endDoorW, endDoorH))
             drawRect(glassBlue, Offset(endDoorLeft + endDoorW * 0.28f, endDoorTop + endDoorH * 0.16f), Size(endDoorW * 0.44f, endDoorH * 0.24f))
-            // Plaque mounted directly on wall above door frame
+
+            // End-wall plaque: shows target only when end door IS target; otherwise shows corridor/exit sign
             val plaqueW = (bR - bL) * 0.82f
             val plaqueH = 26f
             val plaqueTop = (endDoorTop - plaqueH - 6f).coerceAtLeast(bT + 4f)
             drawRoundRect(Color(0xFF1E293B), Offset(vpX - plaqueW * 0.5f, plaqueTop), Size(plaqueW, plaqueH), CornerRadius(5f, 5f))
-            drawRoundRect(NeonCyan, Offset(vpX - plaqueW * 0.5f, plaqueTop), Size(plaqueW, plaqueH), CornerRadius(5f, 5f), style = Stroke(width = 1.5f))
+            drawRoundRect(if (highlightEndDoor) NeonEmerald else Color(0xFF64748B), Offset(vpX - plaqueW * 0.5f, plaqueTop), Size(plaqueW, plaqueH), CornerRadius(5f, 5f), style = Stroke(width = 1.5f))
             drawContext.canvas.nativeCanvas.apply {
                 signPaint.color = android.graphics.Color.WHITE
                 signPaint.textSize = 14f
-                drawText("${activeHall.code} • ${activeHall.officialName.take(20)}", vpX, plaqueTop + 18f, signPaint)
+                val endLabel = if (!targetIsOnSideWall) {
+                    "${activeHall.code} • ${activeHall.officialName.take(18)}"
+                } else {
+                    "مخرج الممر • ${wingInfo.buildingLabel}"
+                }
+                drawText(endLabel, vpX, plaqueTop + 18f, signPaint)
             }
 
             // Acoustic Ceiling Grid + Glowing White Rectangular Fluorescent Lights + Side Recessed Doors
-            val doors = step.sideDoorsInSegment.ifEmpty { (wingInfo.leftRooms + wingInfo.rightRooms) }
             for (i in 1..5) {
                 val rawT = ((i / 5.5f) + stepProgress * 0.12f).coerceIn(0.12f, 0.96f)
                 val t = rawT * rawT
