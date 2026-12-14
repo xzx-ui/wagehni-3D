@@ -63,7 +63,7 @@ import com.example.sensors.TacticalCompassManager
 import com.example.ui.components.AerialDropOverlay
 import com.example.ui.components.Campus3DSceneScreen
 import com.example.ui.components.Indoor3DWalkthroughScene
-import com.example.ui.components.TacticalRadarPopupDialog
+import com.example.ui.components.TacticalRadarDialog
 import com.example.ui.screens.AiTacticalAssistantScreen
 import com.example.ui.screens.DirectoryScreen
 import com.example.ui.screens.FeasibilityInsightsScreen
@@ -74,7 +74,7 @@ import com.example.ui.theme.TacticalDeepNavy
 import com.example.ui.theme.TacticalObsidian
 import com.example.ui.theme.TacticalTextPrimary
 import com.example.ui.theme.TacticalTextSecondary
-import com.example.ui.theme.WajehniTheme
+import com.example.ui.theme.WajehniTacticalTheme
 import com.example.viewmodel.TacticalScreen
 import com.example.viewmodel.WajehniViewModel
 
@@ -91,10 +91,8 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         setContent {
-            WajehniTheme {
-                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-                    WajehniTacticalApp()
-                }
+            WajehniTacticalTheme {
+                WajehniTacticalApp()
             }
         }
     }
@@ -115,9 +113,9 @@ fun WajehniTacticalApp(
     }
 
     DisposableEffect(Unit) {
-        compassManager.start()
+        compassManager.startListening()
         onDispose {
-            compassManager.stop()
+            compassManager.stopListening()
         }
     }
 
@@ -141,7 +139,7 @@ fun WajehniTacticalApp(
                         val selected = uiState.currentScreen == screen
                         NavigationBarItem(
                             selected = selected,
-                            onClick = { viewModel.selectScreen(screen) },
+                            onClick = { viewModel.navigateToScreen(screen) },
                             icon = {
                                 Icon(
                                     imageVector = icon,
@@ -213,7 +211,9 @@ fun WajehniTacticalApp(
                             onBookHall = { code ->
                                 uiState.halls.find { it.code == code }?.let { viewModel.openBookingModal(it) }
                             },
-                            onSpeakHallSummary = viewModel::speakHallSummary
+                            onSpeakHallSummary = { hall ->
+                                viewModel.speakArabic("${hall.officialName} في ${hall.buildingName} ${hall.floorLabel}، ${hall.liveStatusText}")
+                            }
                         )
                     }
 
@@ -252,22 +252,17 @@ fun WajehniTacticalApp(
                         AiTacticalAssistantScreen(
                             selectedMode = uiState.selectedAiMode,
                             aiUiState = uiState.aiUiState,
-                            chatMessages = uiState.chatMessages,
-                            isVoiceMuted = uiState.isVoiceMuted,
+                            messages = uiState.chatMessages,
+                            halls = uiState.halls,
                             onSelectMode = viewModel::selectAiMode,
-                            onSendMessage = viewModel::sendAiQuery,
-                            onNavigateToHallCode = { code ->
-                                uiState.halls.find { it.code == code }?.let {
-                                    viewModel.launchAerialDropAndNavigate(it)
-                                }
-                            },
-                            onSpeakMessage = viewModel::speakArabic,
-                            onToggleVoiceMute = viewModel::toggleVoiceMute
+                            onSendPrompt = viewModel::sendAiPrompt,
+                            onSpeakText = viewModel::speakArabic,
+                            onLaunchHallDrop = viewModel::launchAerialDropAndNavigate
                         )
                     }
 
                     TacticalScreen.INSIGHTS -> {
-                        FeasibilityInsightsScreen()
+                        FeasibilityInsightsScreen(buildings = uiState.buildings)
                     }
                 }
             }
@@ -283,15 +278,18 @@ fun WajehniTacticalApp(
         }
 
         if (uiState.isRadarPopupOpen) {
-            TacticalRadarPopupDialog(
+            TacticalRadarDialog(
                 compass = compassTelemetry,
                 buildings = uiState.buildings,
+                halls = uiState.halls,
                 activeHall = uiState.activeHall,
-                onDismiss = { viewModel.setRadarPopupOpen(false) },
-                onSelectBuilding = { bld ->
-                    viewModel.selectBuilding(bld)
+                onSelectHallAndDrop = { hall ->
                     viewModel.setRadarPopupOpen(false)
-                }
+                    viewModel.launchAerialDropAndNavigate(hall)
+                },
+                onManualAzimuthChange = compassManager::setSimulatedAzimuth,
+                onResumeHardwareSensor = compassManager::resumeHardwareSensor,
+                onDismiss = { viewModel.setRadarPopupOpen(false) }
             )
         }
 

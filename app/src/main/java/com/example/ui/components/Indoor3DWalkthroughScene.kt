@@ -502,7 +502,7 @@ fun Indoor3DWalkthroughScene(
 
             // 9. Floating AR / Holographic Room Plaque & Live Compass Arrow when in AR Mode
             if (isArCameraMode) {
-                val headingDelta = ((activeHall.radarAzimuthDeg - compass.azimuthDeg + 540f) % 360f) - 180f
+                val headingDelta = ((activeHall.radarAzimuthDeg - compass.azimuthDegrees + 540f) % 360f) - 180f
                 val compassCenter = Offset(w * 0.5f, h * 0.28f)
                 drawCircle(
                     color = Color.Black.copy(alpha = 0.65f),
@@ -529,7 +529,7 @@ fun Indoor3DWalkthroughScene(
                     doorLabelPaint.color = NeonCyan.toArgb()
                     doorLabelPaint.textSize = 20f
                     drawText(
-                        "AR • ${compass.azimuthDeg.roundToInt()}° → ${activeHall.code}",
+                        "AR • ${compass.azimuthDegrees.roundToInt()}° → ${activeHall.code}",
                         compassCenter.x,
                         compassCenter.y + 82f,
                         doorLabelPaint
