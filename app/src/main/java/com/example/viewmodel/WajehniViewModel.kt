@@ -38,6 +38,8 @@ data class WajehniUiState(
     val glbLoadFailed: Boolean = false,
     val activeHall: CampusHall = CampusRepository.halls.firstOrNull { it.rawNumber == "124" }
         ?: CampusRepository.halls.first(),
+    val startBuildingId: Int = 1,
+    val startFloor: Int = 0,
     val currentStepIndex: Int = 0,
     val isContinuousWalkActive: Boolean = false,
     val stepProgressFraction: Float = 0f,
@@ -136,6 +138,8 @@ class WajehniViewModel : ViewModel() {
                         targetCode = h.code,
                         targetName = h.officialName,
                         sideDoors = h.steps.lastOrNull()?.sideDoorsInSegment ?: emptyList(),
+                        fromBuildingId = state.startBuildingId,
+                        fromFloor = state.startFloor,
                         wheelchairOnly = nextWheelchair
                     )
                 )
@@ -198,15 +202,61 @@ class WajehniViewModel : ViewModel() {
         _uiState.update { it.copy(scheduleAlertDismissed = true) }
     }
 
+    fun setStartingLocation(buildingId: Int, floor: Int) {
+        stopContinuousWalk()
+        _uiState.update { state ->
+            val updatedHalls = state.halls.map { h ->
+                h.copy(
+                    steps = CampusRouteGraph.buildRouteSteps(
+                        targetBuildingId = h.buildingId,
+                        targetFloor = h.floorNumber,
+                        targetCode = h.code,
+                        targetName = h.officialName,
+                        sideDoors = h.steps.lastOrNull()?.sideDoorsInSegment ?: emptyList(),
+                        fromBuildingId = buildingId,
+                        fromFloor = floor,
+                        wheelchairOnly = state.onlyWheelchairAccessible
+                    )
+                )
+            }
+            val updatedActive = updatedHalls.find { it.code == state.activeHall.code } ?: state.activeHall
+            state.copy(
+                startBuildingId = buildingId,
+                startFloor = floor,
+                halls = updatedHalls,
+                activeHall = updatedActive,
+                currentStepIndex = 0,
+                stepProgressFraction = 0f,
+                arWalkedMetersInStep = 0f,
+                corridorYawOffset = 0f
+            )
+        }
+        val bLabel = _uiState.value.buildings.find { it.id == buildingId }?.shortTitle ?: "نقطة البداية"
+        speakArabic("تم تحديث نقطة الانطلاق إلى $bLabel.")
+    }
+
     fun launchAerialDropAndNavigate(hall: CampusHall) {
         stopContinuousWalk()
         aerialDropJob?.cancel()
-        val targetBuilding = _uiState.value.buildings.find { it.id == hall.buildingId }
-            ?: _uiState.value.selectedBuilding
+        val state = _uiState.value
+        val targetBuilding = state.buildings.find { it.id == hall.buildingId }
+            ?: state.selectedBuilding
+        val rebuiltHall = hall.copy(
+            steps = CampusRouteGraph.buildRouteSteps(
+                targetBuildingId = hall.buildingId,
+                targetFloor = hall.floorNumber,
+                targetCode = hall.code,
+                targetName = hall.officialName,
+                sideDoors = hall.steps.lastOrNull()?.sideDoorsInSegment ?: emptyList(),
+                fromBuildingId = state.startBuildingId,
+                fromFloor = state.startFloor,
+                wheelchairOnly = state.onlyWheelchairAccessible
+            )
+        )
 
         _uiState.update {
             it.copy(
-                activeHall = hall,
+                activeHall = rebuiltHall,
                 selectedBuilding = targetBuilding,
                 currentStepIndex = 0,
                 stepProgressFraction = 0f,
@@ -217,7 +267,7 @@ class WajehniViewModel : ViewModel() {
             )
         }
 
-        speakArabic("بدء التوجيه نحو ${hall.officialName} في ${targetBuilding.shortTitle}.")
+        speakArabic("بدء التوجيه نحو ${rebuiltHall.officialName} في ${targetBuilding.shortTitle}.")
 
         aerialDropJob = viewModelScope.launch {
             val startAlt = 280

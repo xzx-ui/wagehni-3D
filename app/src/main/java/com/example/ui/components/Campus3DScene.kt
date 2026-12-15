@@ -227,16 +227,23 @@ fun Campus3DSceneScreen(
         }
     }
 
-    // Live Floor Isolation Toggle (عزل الطوابق: الأرضي 0 hides *_Floor1, الأول 1/العلوي & كل الطوابق show both)
+    // Live Floor Isolation Toggle (عزل الطوابق: الأرضي 0 shows Floor0 only, الأول 1/العلوي shows Floor1 only, كل الطوابق shows both)
     LaunchedEffect(selectedFloorFilter, holder) {
         val h = holder ?: return@LaunchedEffect
         if (h.isDestroyed) return@LaunchedEffect
-        if (selectedFloorFilter == 0) {
-            if (h.floor1Entities.isNotEmpty()) h.scene.removeEntities(h.floor1Entities)
-            if (h.floor0Entities.isNotEmpty()) h.scene.addEntities(h.floor0Entities)
-        } else {
-            if (h.floor0Entities.isNotEmpty()) h.scene.addEntities(h.floor0Entities)
-            if (h.floor1Entities.isNotEmpty()) h.scene.addEntities(h.floor1Entities)
+        when (selectedFloorFilter) {
+            0 -> {
+                if (h.floor1Entities.isNotEmpty()) h.scene.removeEntities(h.floor1Entities)
+                if (h.floor0Entities.isNotEmpty()) h.scene.addEntities(h.floor0Entities)
+            }
+            2 -> {
+                if (h.floor0Entities.isNotEmpty()) h.scene.removeEntities(h.floor0Entities)
+                if (h.floor1Entities.isNotEmpty()) h.scene.addEntities(h.floor1Entities)
+            }
+            else -> {
+                if (h.floor0Entities.isNotEmpty()) h.scene.addEntities(h.floor0Entities)
+                if (h.floor1Entities.isNotEmpty()) h.scene.addEntities(h.floor1Entities)
+            }
         }
     }
 
@@ -252,8 +259,8 @@ fun Campus3DSceneScreen(
         } else {
             val bounds = h.buildingBounds[selectedBuilding.id]
             if (bounds != null) {
-                focusWorldX = bounds.centerX * 0.72f
-                focusWorldZ = bounds.centerZ * 0.72f
+                focusWorldX = bounds.centerX
+                focusWorldZ = bounds.centerZ
             }
         }
     }

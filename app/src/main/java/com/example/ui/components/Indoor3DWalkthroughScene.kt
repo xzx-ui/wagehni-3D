@@ -4,16 +4,12 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Matrix as GraphicsMatrix
 import android.graphics.Paint
-import android.graphics.SurfaceTexture
 import android.graphics.Typeface
-import android.media.MediaPlayer
 import android.opengl.Matrix
 import android.view.Choreographer
 import android.view.Surface
 import android.view.SurfaceView
-import android.view.TextureView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
@@ -50,17 +46,20 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.ShareLocation
-import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.ViewInAr
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -268,222 +267,12 @@ private fun slabHeightAtZ(camZ: Float, isUpperRoute: Boolean): Float {
     }
 }
 
-private data class WalkVideoSegment(
-    val assetName: String,
-    val startMs: Int = 0,
-    val endMs: Int = -1
-)
-
-private fun resolveExactWalkVideoSegment(
-    step: NavigationStep,
-    activeHall: CampusHall
-): WalkVideoSegment {
-    val num = activeHall.rawNumber.uppercase()
-    val bId = activeHall.buildingId
-    val floor = activeHall.floorNumber
-
-    if (step.stage == StepStage.EXTERIOR) {
-        return when (bId) {
-            3 -> WalkVideoSegment("ext_west_3_6.mp4", 68_000, 82_000)
-            4 -> WalkVideoSegment("ext_west_3_6.mp4", 46_000, 60_000)
-            5 -> WalkVideoSegment("ext_west_3_6.mp4", 20_000, 34_000)
-            6 -> WalkVideoSegment("ext_west_3_6.mp4", 0, 14_000)
-            7 -> WalkVideoSegment("ext_east_7_8.mp4", 32_000, 44_000)
-            8 -> WalkVideoSegment("ext_east_7_8.mp4", 0, 22_000)
-            9, 10 -> WalkVideoSegment("bldg10_ground.mp4", 0, 18_000)
-            11 -> WalkVideoSegment("bldg11_ground.mp4", 0, 18_000)
-            12 -> WalkVideoSegment("bldg12_ground.mp4", 0, 14_000)
-            else -> WalkVideoSegment("ext_central.mp4", 0, 17_000)
-        }
-    }
-    if (step.stage == StepStage.VERTICAL) {
-        return when (bId) {
-            3 -> WalkVideoSegment("bldg03_upper.mp4", 0, 15_000)
-            10 -> WalkVideoSegment("bldg10_upper.mp4", 0, 22_000)
-            else -> WalkVideoSegment("bldg03_upper.mp4", 0, 5_000)
-        }
-    }
-    if (step.landmarkIconType == "BRIDGE") {
-        return when {
-            num == "C2" || bId == 6 -> WalkVideoSegment("bldg06_upper.mp4", 53_000, 69_000)
-            bId == 4 -> WalkVideoSegment("bldg04_upper.mp4", 0, 18_000)
-            bId == 5 -> WalkVideoSegment("bldg05_upper.mp4", 0, 16_000)
-            bId == 7 || bId == 8 -> WalkVideoSegment("ext_east_7_8.mp4", 22_000, 35_000)
-            bId == 9 -> WalkVideoSegment("bldg09_upper.mp4", 0, 14_000)
-            else -> WalkVideoSegment("ext_central.mp4", 0, 17_000)
-        }
-    }
-    return when (bId) {
-        3 -> if (floor == 0) {
-            when (num) {
-                "304" -> WalkVideoSegment("bldg03_ground.mp4", 8_000, 22_000)
-                "302" -> WalkVideoSegment("bldg03_ground.mp4", 22_000, 36_000)
-                else -> WalkVideoSegment("bldg03_ground.mp4", 0, 16_000)
-            }
-        } else {
-            when (num) {
-                "326" -> WalkVideoSegment("bldg03_upper.mp4", 14_000, 20_000)
-                "325" -> WalkVideoSegment("bldg03_upper.mp4", 21_000, 26_000)
-                "324" -> WalkVideoSegment("bldg03_upper.mp4", 25_000, 30_000)
-                "330", "331" -> WalkVideoSegment("bldg03_upper.mp4", 29_000, 35_000)
-                "327", "328", "329" -> WalkVideoSegment("bldg03_upper.mp4", 35_000, 40_000)
-                "323" -> WalkVideoSegment("bldg03_upper.mp4", 39_000, 43_000)
-                "322" -> WalkVideoSegment("bldg03_upper.mp4", 42_000, 47_000)
-                "321" -> WalkVideoSegment("bldg03_upper.mp4", 49_000, 55_000)
-                else -> WalkVideoSegment("bldg03_upper.mp4", 15_000, 46_000)
-            }
-        }
-        4 -> if (floor == 0) {
-            when (num) {
-                "402" -> WalkVideoSegment("bldg04_ground.mp4", 0, 11_000)
-                "404" -> WalkVideoSegment("bldg04_ground.mp4", 10_000, 20_000)
-                "405" -> WalkVideoSegment("bldg04_ground.mp4", 19_000, 29_000)
-                "403" -> WalkVideoSegment("bldg04_ground.mp4", 28_000, 36_000)
-                "401" -> WalkVideoSegment("bldg04_ground.mp4", 35_000, 44_000)
-                else -> WalkVideoSegment("bldg04_ground.mp4", 0, 44_000)
-            }
-        } else {
-            when (num) {
-                "426" -> WalkVideoSegment("bldg04_upper.mp4", 19_000, 25_000)
-                "425" -> WalkVideoSegment("bldg04_upper.mp4", 26_000, 31_000)
-                "424" -> WalkVideoSegment("bldg04_upper.mp4", 30_000, 35_000)
-                "429", "430", "431" -> WalkVideoSegment("bldg04_upper.mp4", 34_000, 40_000)
-                "428" -> WalkVideoSegment("bldg04_upper.mp4", 39_000, 44_000)
-                "427" -> WalkVideoSegment("bldg04_upper.mp4", 44_000, 50_000)
-                "423" -> WalkVideoSegment("bldg04_upper.mp4", 51_000, 56_000)
-                "422" -> WalkVideoSegment("bldg04_upper.mp4", 54_000, 59_000)
-                "421" -> WalkVideoSegment("bldg04_upper.mp4", 60_000, 65_000)
-                else -> WalkVideoSegment("bldg04_upper.mp4", 19_000, 64_000)
-            }
-        }
-        5 -> if (floor == 0) {
-            when (num) {
-                "502" -> WalkVideoSegment("bldg05_ground.mp4", 0, 11_000)
-                "504" -> WalkVideoSegment("bldg05_ground.mp4", 10_000, 20_000)
-                "503" -> WalkVideoSegment("bldg05_ground.mp4", 20_000, 30_000)
-                "501", "505" -> WalkVideoSegment("bldg05_ground.mp4", 29_000, 39_000)
-                else -> WalkVideoSegment("bldg05_ground.mp4", 0, 39_000)
-            }
-        } else {
-            when (num) {
-                "529" -> WalkVideoSegment("bldg05_upper.mp4", 17_000, 23_000)
-                "528" -> WalkVideoSegment("bldg05_upper.mp4", 23_000, 28_000)
-                "527" -> WalkVideoSegment("bldg05_upper.mp4", 27_000, 31_000)
-                "531", "532" -> WalkVideoSegment("bldg05_upper.mp4", 33_000, 39_000)
-                "530" -> WalkVideoSegment("bldg05_upper.mp4", 38_000, 43_000)
-                "526" -> WalkVideoSegment("bldg05_upper.mp4", 44_000, 48_000)
-                "525" -> WalkVideoSegment("bldg05_upper.mp4", 47_000, 51_000)
-                "524" -> WalkVideoSegment("bldg05_upper.mp4", 54_000, 58_000)
-                "523" -> WalkVideoSegment("bldg05_upper.mp4", 57_000, 61_000)
-                "522" -> WalkVideoSegment("bldg05_upper.mp4", 63_000, 67_000)
-                "521" -> WalkVideoSegment("bldg05_upper.mp4", 66_000, 70_000)
-                else -> WalkVideoSegment("bldg05_upper.mp4", 17_000, 69_000)
-            }
-        }
-        6 -> if (floor == 0) {
-            when (num) {
-                "605" -> WalkVideoSegment("bldg06_ground.mp4", 10_000, 20_000)
-                "603" -> WalkVideoSegment("bldg06_ground.mp4", 21_000, 29_000)
-                "604" -> WalkVideoSegment("bldg06_ground.mp4", 28_000, 34_000)
-                "601" -> WalkVideoSegment("bldg06_ground.mp4", 33_000, 39_000)
-                "602" -> WalkVideoSegment("bldg06_ground.mp4", 38_000, 45_000)
-                else -> WalkVideoSegment("bldg06_ground.mp4", 8_000, 45_000)
-            }
-        } else {
-            when (num) {
-                "C2" -> WalkVideoSegment("bldg06_upper.mp4", 53_000, 69_000)
-                "626" -> WalkVideoSegment("bldg06_upper.mp4", 2_000, 7_000)
-                "625" -> WalkVideoSegment("bldg06_upper.mp4", 6_000, 10_000)
-                "624" -> WalkVideoSegment("bldg06_upper.mp4", 11_000, 16_000)
-                "623" -> WalkVideoSegment("bldg06_upper.mp4", 15_000, 19_000)
-                "622" -> WalkVideoSegment("bldg06_upper.mp4", 22_000, 27_000)
-                "621" -> WalkVideoSegment("bldg06_upper.mp4", 26_000, 31_000)
-                "630" -> WalkVideoSegment("bldg06_upper.mp4", 31_000, 35_000)
-                "629" -> WalkVideoSegment("bldg06_upper.mp4", 33_000, 37_000)
-                "628" -> WalkVideoSegment("bldg06_upper.mp4", 35_000, 40_000)
-                "627" -> WalkVideoSegment("bldg06_upper.mp4", 39_000, 44_000)
-                "631" -> WalkVideoSegment("bldg06_upper.mp4", 48_000, 54_000)
-                else -> WalkVideoSegment("bldg06_upper.mp4", 0, 52_000)
-            }
-        }
-        7 -> if (floor == 0) {
-            WalkVideoSegment("bldg07_ground.mp4", 0, 11_500)
-        } else {
-            when (num) {
-                "726" -> WalkVideoSegment("bldg07_upper.mp4", 0, 6_000)
-                "725" -> WalkVideoSegment("bldg07_upper.mp4", 5_000, 10_000)
-                "724" -> WalkVideoSegment("bldg07_upper.mp4", 14_000, 20_000)
-                "723" -> WalkVideoSegment("bldg07_upper.mp4", 19_000, 24_000)
-                "722" -> WalkVideoSegment("bldg07_upper.mp4", 28_000, 34_000)
-                "721" -> WalkVideoSegment("bldg07_upper.mp4", 33_000, 38_000)
-                "727" -> WalkVideoSegment("bldg07_upper.mp4", 48_000, 54_000)
-                "728" -> WalkVideoSegment("bldg07_upper.mp4", 55_000, 61_000)
-                "729" -> WalkVideoSegment("bldg07_upper.mp4", 60_000, 65_000)
-                "730" -> WalkVideoSegment("bldg07_upper.mp4", 63_000, 69_000)
-                else -> WalkVideoSegment("bldg07_upper.mp4", 0, 69_000)
-            }
-        }
-        8 -> if (floor == 0) {
-            when (num) {
-                "803" -> WalkVideoSegment("bldg08_ground.mp4", 6_000, 13_000)
-                "802" -> WalkVideoSegment("bldg08_ground.mp4", 13_000, 17_000)
-                "801", "804", "805" -> WalkVideoSegment("bldg08_ground.mp4", 16_000, 20_500)
-                else -> WalkVideoSegment("bldg08_ground.mp4", 0, 20_500)
-            }
-        } else {
-            when (num) {
-                "829" -> WalkVideoSegment("bldg08_upper.mp4", 0, 6_000)
-                "828" -> WalkVideoSegment("bldg08_upper.mp4", 6_000, 11_000)
-                "827" -> WalkVideoSegment("bldg08_upper.mp4", 10_000, 15_000)
-                "830" -> WalkVideoSegment("bldg08_upper.mp4", 20_000, 27_000)
-                "831" -> WalkVideoSegment("bldg08_upper.mp4", 29_000, 35_000)
-                "832" -> WalkVideoSegment("bldg08_upper.mp4", 35_000, 41_000)
-                "826" -> WalkVideoSegment("bldg08_upper.mp4", 40_000, 45_000)
-                "825" -> WalkVideoSegment("bldg08_upper.mp4", 44_000, 49_000)
-                "824" -> WalkVideoSegment("bldg08_upper.mp4", 53_000, 59_000)
-                "823" -> WalkVideoSegment("bldg08_upper.mp4", 59_000, 65_000)
-                "822" -> WalkVideoSegment("bldg08_upper.mp4", 68_000, 73_000)
-                "821" -> WalkVideoSegment("bldg08_upper.mp4", 72_000, 77_000)
-                else -> WalkVideoSegment("bldg08_upper.mp4", 0, 77_000)
-            }
-        }
-        9 -> WalkVideoSegment("bldg09_upper.mp4", 0, 49_000)
-        10 -> if (floor == 0) {
-            when {
-                activeHall.officialName.contains("العيادة") -> WalkVideoSegment("bldg10_ground.mp4", 20_000, 37_000)
-                else -> WalkVideoSegment("bldg10_ground.mp4", 6_000, 22_000)
-            }
-        } else {
-            when (num) {
-                "1026" -> WalkVideoSegment("bldg10_upper.mp4", 24_000, 31_000)
-                "1025" -> WalkVideoSegment("bldg10_upper.mp4", 31_000, 37_000)
-                "1024" -> WalkVideoSegment("bldg10_upper.mp4", 36_000, 40_000)
-                "1023" -> WalkVideoSegment("bldg10_upper.mp4", 39_000, 43_000)
-                "1022" -> WalkVideoSegment("bldg10_upper.mp4", 41_000, 45_000)
-                "1021" -> WalkVideoSegment("bldg10_upper.mp4", 43_000, 47_000)
-                "1027" -> WalkVideoSegment("bldg10_upper.mp4", 51_000, 56_000)
-                "1028" -> WalkVideoSegment("bldg10_upper.mp4", 55_000, 60_000)
-                "1029" -> WalkVideoSegment("bldg10_upper.mp4", 63_000, 69_000)
-                else -> WalkVideoSegment("bldg10_upper.mp4", 22_000, 75_000)
-            }
-        }
-        11 -> when (num) {
-            "1102" -> WalkVideoSegment("bldg11_ground.mp4", 28_000, 37_000)
-            "1101" -> WalkVideoSegment("bldg11_ground.mp4", 36_000, 43_000)
-            "1103" -> WalkVideoSegment("bldg11_ground.mp4", 42_000, 49_000)
-            "1104" -> WalkVideoSegment("bldg11_ground.mp4", 48_000, 54_000)
-            "1105" -> WalkVideoSegment("bldg11_ground.mp4", 53_000, 60_000)
-            else -> WalkVideoSegment("bldg11_ground.mp4", 18_000, 60_000)
-        }
-        12 -> WalkVideoSegment("bldg12_ground.mp4", 12_000, 33_000)
-        else -> WalkVideoSegment("ext_central.mp4", 0, 17_000)
-    }
-}
-
 @Composable
 fun Indoor3DWalkthroughScene(
     activeHall: CampusHall,
     buildings: List<CampusBuilding>,
+    startBuildingId: Int,
+    startFloor: Int,
     currentStepIndex: Int,
     stepProgressFraction: Float,
     isContinuousWalkActive: Boolean,
@@ -493,6 +282,7 @@ fun Indoor3DWalkthroughScene(
     arWalkedMetersInStep: Float,
     isVoiceMuted: Boolean,
     compass: CompassTelemetry,
+    onSelectStartLocation: (Int, Int) -> Unit,
     onSelectStep: (Int) -> Unit,
     onNextStep: () -> Unit,
     onPreviousStep: () -> Unit,
@@ -510,10 +300,8 @@ fun Indoor3DWalkthroughScene(
     val currentStep = activeHall.steps.getOrElse(currentStepIndex) { activeHall.steps.first() }
     val buildingColor = buildings.find { it.id == activeHall.buildingId }?.tacticalColor ?: NeonCyan
     val wingInfo = remember(activeHall) { CampusRepository.getWingRenderInfo(activeHall) }
-    val walkVideoSegment = remember(currentStep, activeHall) { resolveExactWalkVideoSegment(currentStep, activeHall) }
 
-    // Default to Smooth Eye-Level 3D Architectural Walkthrough; optional 1-tap toggle to real room video!
-    var showRealVideoOverlay by remember { mutableStateOf(false) }
+    var startMenuExpanded by remember { mutableStateOf(false) }
 
     var hasCameraPermission by remember {
         mutableStateOf(
@@ -568,114 +356,57 @@ fun Indoor3DWalkthroughScene(
             .fillMaxSize()
             .background(Color(0xFF0B111A))
     ) {
-        // 1. Primary Viewport: Live AR Camera OR Real Video OR Smooth Eye-Level 3D Filament Architectural Walkthrough!
-        when {
-            liveCameraVisible -> {
-                LiveCameraArPreview(modifier = Modifier.fillMaxSize())
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val w = size.width
-                    val h = size.height
-                    val vpX = (w * 0.5f + corridorYawOffset * (w * 0.003f)).coerceIn(w * 0.28f, w * 0.72f)
-                    val vpY = h * 0.48f
-                    drawGlowingArPathCarpet(w, h, vpX, vpY, currentStep, chevronFlow, laserGlow)
+        // 1. Primary Viewport: Live AR Camera OR Smooth Eye-Level 3D Filament Architectural Walkthrough
+        if (liveCameraVisible) {
+            LiveCameraArPreview(modifier = Modifier.fillMaxSize())
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val w = size.width
+                val h = size.height
+                val vpX = (w * 0.5f + corridorYawOffset * (w * 0.003f)).coerceIn(w * 0.28f, w * 0.72f)
+                val vpY = h * 0.48f
+                drawGlowingArPathCarpet(w, h, vpX, vpY, currentStep, chevronFlow, laserGlow)
 
-                    val headingDelta = ((activeHall.radarAzimuthDeg - compass.azimuthDegrees + 540f) % 360f) - 180f
-                    val compassCenter = Offset(w * 0.5f, h * 0.26f)
-                    drawCircle(color = Color.Black.copy(alpha = 0.68f), radius = 56f, center = compassCenter)
-                    drawCircle(color = NeonCyan.copy(alpha = 0.9f), radius = 56f, center = compassCenter, style = Stroke(width = 2.5f))
-                    rotate(degrees = headingDelta, pivot = compassCenter) {
-                        val arrow = Path().apply {
-                            moveTo(compassCenter.x, compassCenter.y - 40f)
-                            lineTo(compassCenter.x + 20f, compassCenter.y + 18f)
-                            lineTo(compassCenter.x, compassCenter.y + 6f)
-                            lineTo(compassCenter.x - 20f, compassCenter.y + 18f)
-                            close()
-                        }
-                        drawPath(path = arrow, color = NeonEmerald)
+                val headingDelta = ((activeHall.radarAzimuthDeg - compass.azimuthDegrees + 540f) % 360f) - 180f
+                val compassCenter = Offset(w * 0.5f, h * 0.26f)
+                drawCircle(color = Color.Black.copy(alpha = 0.68f), radius = 56f, center = compassCenter)
+                drawCircle(color = NeonCyan.copy(alpha = 0.9f), radius = 56f, center = compassCenter, style = Stroke(width = 2.5f))
+                rotate(degrees = headingDelta, pivot = compassCenter) {
+                    val arrow = Path().apply {
+                        moveTo(compassCenter.x, compassCenter.y - 40f)
+                        lineTo(compassCenter.x + 20f, compassCenter.y + 18f)
+                        lineTo(compassCenter.x, compassCenter.y + 6f)
+                        lineTo(compassCenter.x - 20f, compassCenter.y + 18f)
+                        close()
                     }
-                    drawContext.canvas.nativeCanvas.apply {
-                        signPaint.color = NeonCyan.toArgb()
-                        signPaint.textSize = 20f
-                        drawText(
-                            "AR • ${compass.azimuthDegrees.roundToInt()}° • المتبقي ${remainingMeters}م",
-                            compassCenter.x,
-                            compassCenter.y + 82f,
-                            signPaint
-                        )
-                    }
+                    drawPath(path = arrow, color = NeonEmerald)
                 }
-            }
-
-            showRealVideoOverlay -> {
-                RealCampusWalkVideoPlayer(
-                    segment = walkVideoSegment,
-                    isActiveWalk = isContinuousWalkActive,
-                    modifier = Modifier.fillMaxSize()
-                )
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(
-                                    Color.Black.copy(alpha = 0.38f),
-                                    Color.Transparent,
-                                    Color.Black.copy(alpha = 0.18f),
-                                    Color.Black.copy(alpha = 0.68f)
-                                )
-                            )
-                        )
-                )
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    drawGlowingArPathCarpet(
-                        w = size.width,
-                        h = size.height,
-                        vpX = size.width * 0.5f,
-                        vpY = size.height * 0.48f,
-                        step = currentStep,
-                        chevronFlow = chevronFlow,
-                        laserGlow = laserGlow
+                drawContext.canvas.nativeCanvas.apply {
+                    signPaint.color = NeonCyan.toArgb()
+                    signPaint.textSize = 20f
+                    drawText(
+                        "AR • ${compass.azimuthDegrees.roundToInt()}° • المتبقي ${remainingMeters}م",
+                        compassCenter.x,
+                        compassCenter.y + 82f,
+                        signPaint
                     )
                 }
             }
-
-            else -> {
-                FilamentEyeLevelWalkthroughView(
-                    activeHall = activeHall,
-                    wingLeftRooms = wingInfo.leftRooms,
-                    wingRightRooms = wingInfo.rightRooms,
-                    currentStep = currentStep,
-                    currentStepIndex = currentStepIndex,
-                    stepProgressFraction = stepProgressFraction,
-                    isContinuousWalkActive = isContinuousWalkActive,
-                    corridorYawOffset = corridorYawOffset,
-                    onUpdateCorridorYaw = onUpdateCorridorYaw,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
+        } else {
+            FilamentEyeLevelWalkthroughView(
+                activeHall = activeHall,
+                wingLeftRooms = wingInfo.leftRooms,
+                wingRightRooms = wingInfo.rightRooms,
+                currentStep = currentStep,
+                currentStepIndex = currentStepIndex,
+                stepProgressFraction = stepProgressFraction,
+                isContinuousWalkActive = isContinuousWalkActive,
+                corridorYawOffset = corridorYawOffset,
+                onUpdateCorridorYaw = onUpdateCorridorYaw,
+                modifier = Modifier.fillMaxSize()
+            )
         }
 
-        // 2. Toggleable PIP Real Room Video alongside Live AR Camera
-        if (liveCameraVisible && isSplitArView) {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = Color(0xE60B111A),
-                modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .padding(start = 12.dp)
-                    .size(width = 160.dp, height = 120.dp)
-                    .border(1.5.dp, NeonCyan.copy(alpha = 0.7f), RoundedCornerShape(16.dp))
-                    .clickable { onToggleArCameraMode() }
-            ) {
-                RealCampusWalkVideoPlayer(
-                    segment = walkVideoSegment,
-                    isActiveWalk = isContinuousWalkActive,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-        }
-
-        // 3. Top Tactical Header (Mini-Radar + 3D/Real-Video Toggle + AR Camera Toggle + Voice Controls)
+        // 2. Top Tactical Header (Mini-Radar + AR Camera Toggle + Voice Controls + Origin Selector Bar)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -692,38 +423,16 @@ fun Indoor3DWalkthroughScene(
                     compass = compass,
                     buildings = buildings,
                     activeHall = activeHall,
-                    onClick = onOpenRadarPopup
+                    onClick = onOpenRadarPopup,
+                    startBuildingId = startBuildingId,
+                    currentStepIndex = currentStepIndex,
+                    stepProgressFraction = stepProgressFraction
                 )
 
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (!liveCameraVisible) {
-                        Button(
-                            onClick = { showRealVideoOverlay = !showRealVideoOverlay },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (showRealVideoOverlay) TacticalGold else Color.Black.copy(alpha = 0.72f),
-                                contentColor = if (showRealVideoOverlay) TacticalObsidian else NeonCyan
-                            ),
-                            shape = RoundedCornerShape(16.dp),
-                            modifier = Modifier.testTag("toggle_real_video_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Videocam,
-                                contentDescription = "تبديل الفيديو الواقعي",
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = if (showRealVideoOverlay) "ممر 3D" else "فيديو القاعة",
-                                style = MaterialTheme.typography.labelLarge,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-                    }
-
                     Button(
                         onClick = {
                             val granted = ContextCompat.checkSelfPermission(
@@ -789,6 +498,113 @@ fun Indoor3DWalkthroughScene(
                             tint = if (isVoiceMuted) TacticalTextSecondary else NeonCyan
                         )
                     }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            // Compact Origin -> Destination Bar ("من (نقطة البداية): [DropdownChip] ← إلى: [activeHall.code]")
+            val startLabel = when {
+                startBuildingId == 1 && startFloor == 0 -> "البوابة الرئيسية (مبنى 01)"
+                else -> {
+                    val bTitle = buildings.find { it.id == startBuildingId }?.shortTitle ?: "مبنى $startBuildingId"
+                    if (startBuildingId in 1..12) "$bTitle (${if (startFloor == 0) "الأرضي" else "العلوي"})" else bTitle
+                }
+            }
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = Color.Black.copy(alpha = 0.78f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, NeonCyan.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(TacticalDeepNavy)
+                                .border(1.dp, NeonCyan.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                                .clickable { startMenuExpanded = true }
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                .testTag("starting_location_chip")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.MyLocation,
+                                contentDescription = null,
+                                tint = NeonCyan,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "من: $startLabel",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = TacticalTextPrimary,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Icon(
+                                imageVector = Icons.Default.ArrowDropDown,
+                                contentDescription = "تغيير نقطة البداية",
+                                tint = NeonCyan,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+
+                        DropdownMenu(
+                            expanded = startMenuExpanded,
+                            onDismissRequest = { startMenuExpanded = false },
+                            modifier = Modifier.background(TacticalDeepNavy)
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("البوابة الرئيسية (مبنى 01)", color = TacticalTextPrimary) },
+                                onClick = {
+                                    startMenuExpanded = false
+                                    onSelectStartLocation(1, 0)
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("الكافتيريا (الساحة الوسطى)", color = TacticalTextPrimary) },
+                                onClick = {
+                                    startMenuExpanded = false
+                                    onSelectStartLocation(13, 0)
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("المكتبة الرئيسية", color = TacticalTextPrimary) },
+                                onClick = {
+                                    startMenuExpanded = false
+                                    onSelectStartLocation(14, 0)
+                                }
+                            )
+                            buildings.filter { it.id in 1..12 }.forEach { bld ->
+                                DropdownMenuItem(
+                                    text = { Text("${bld.shortTitle} (الأرضي)", color = TacticalTextPrimary) },
+                                    onClick = {
+                                        startMenuExpanded = false
+                                        onSelectStartLocation(bld.id, 0)
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = "← إلى: ${activeHall.code}",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = NeonEmerald,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
             }
         }
@@ -1058,6 +874,7 @@ private fun FilamentEyeLevelWalkthroughView(
     }
 
     val latestStep by rememberUpdatedState(currentStep)
+    val latestStepIndex by rememberUpdatedState(currentStepIndex)
     val latestHall by rememberUpdatedState(activeHall)
     val latestProgress by rememberUpdatedState(stepProgressFraction)
     val latestWalking by rememberUpdatedState(isContinuousWalkActive)
@@ -1100,10 +917,12 @@ private fun FilamentEyeLevelWalkthroughView(
                     val sh = h.surfaceView.height
                     if (sc != null && sw > 0 && sh > 0) {
                         val step = latestStep
+                        val stepIdx = latestStepIndex
                         val hall = latestHall
                         val p = latestProgress.coerceIn(0f, 1f)
                         val upper = latestIsUpper
                         val side = latestTargetSide
+                        val totalSteps = hall.steps.size.coerceAtLeast(1)
                         val hasBridgeStep = hall.steps.any { it.landmarkIconType == "BRIDGE" }
 
                         val desiredZ: Float
@@ -1111,23 +930,29 @@ private fun FilamentEyeLevelWalkthroughView(
                         var desiredPitch = 0f
 
                         if (!upper) {
-                            when (step.stage) {
-                                StepStage.EXTERIOR -> {
-                                    desiredZ = 10.5f + (-0.2f - 10.5f) * p
-                                }
-                                StepStage.ARRIVAL -> {
-                                    desiredZ = -14.2f
-                                    desiredYaw = if (side < 0f) 29f else -29f
-                                    desiredPitch = 2.5f
-                                }
-                                else -> {
-                                    desiredZ = -1.2f + (-13.2f - (-1.2f)) * p
-                                }
+                            if (step.stage == StepStage.ARRIVAL) {
+                                desiredZ = -14.2f
+                                desiredYaw = if (side < 0f) 29f else -29f
+                                desiredPitch = 2.5f
+                            } else {
+                                // Scale longitudinal progress smoothly across ALL non-arrival steps in multi-building routes
+                                val navCount = (totalSteps - 1).coerceAtLeast(1)
+                                val overallT = ((stepIdx + p) / navCount.toFloat()).coerceIn(0f, 1f)
+                                desiredZ = 10.5f + (-14.2f - 10.5f) * overallT
                             }
                         } else {
                             when {
+                                step.stage == StepStage.ARRIVAL -> {
+                                    desiredZ = -34.2f
+                                    desiredYaw = if (side < 0f) 29f else -29f
+                                    desiredPitch = 2.5f
+                                }
                                 step.stage == StepStage.EXTERIOR -> {
-                                    desiredZ = 10.5f + (-0.2f - 10.5f) * p
+                                    val extIndices = hall.steps.mapIndexedNotNull { i, s -> if (s.stage == StepStage.EXTERIOR) i else null }
+                                    val extPos = extIndices.indexOf(stepIdx).coerceAtLeast(0)
+                                    val extTotal = extIndices.size.coerceAtLeast(1)
+                                    val extT = ((extPos + p) / extTotal.toFloat()).coerceIn(0f, 1f)
+                                    desiredZ = 10.5f + (-0.2f - 10.5f) * extT
                                 }
                                 step.stage == StepStage.VERTICAL -> {
                                     desiredZ = -0.8f + (-8.8f - (-0.8f)) * p
@@ -1136,13 +961,8 @@ private fun FilamentEyeLevelWalkthroughView(
                                 step.landmarkIconType == "BRIDGE" -> {
                                     desiredZ = -9.4f + (-19.8f - (-9.4f)) * p
                                 }
-                                step.stage == StepStage.ARRIVAL -> {
-                                    desiredZ = -34.2f
-                                    desiredYaw = if (side < 0f) 29f else -29f
-                                    desiredPitch = 2.5f
-                                }
                                 else -> {
-                                    val zStart = if (hasBridgeStep) -20.8f else -18.5f
+                                    val zStart = if (hasBridgeStep) -20.8f else -10.0f
                                     desiredZ = zStart + (-33.2f - zStart) * p
                                 }
                             }
@@ -1174,8 +994,8 @@ private fun FilamentEyeLevelWalkthroughView(
                             0f
                         }
 
-                        // Clamp user horizontal drag look-around to ±45° so camera NEVER clips into side walls
-                        val clampedUserYaw = (-latestYawOffset * 0.52f).coerceIn(-45f, 45f)
+                        // Clamp user horizontal drag look-around strictly to ±20° so camera NEVER clips through 1.8m side walls
+                        val clampedUserYaw = (-latestYawOffset * 0.35f).coerceIn(-20f, 20f)
                         eulerToQuaternion(desiredYaw + clampedUserYaw, desiredPitch, qTarget)
                         slerpQuaternion(qCurrent, qTarget, 0.11f, qNext)
                         qCurrent[0] = qNext[0]
@@ -1577,178 +1397,6 @@ private fun DrawScope.drawGlowingArPathCarpet(
             style = Stroke(width = 4f + 5f * t, cap = StrokeCap.Round)
         )
     }
-}
-
-@Composable
-private fun RealCampusWalkVideoPlayer(
-    segment: WalkVideoSegment,
-    isActiveWalk: Boolean,
-    modifier: Modifier = Modifier
-) {
-    val context = LocalContext.current
-    val playerHolder = remember {
-        object {
-            var mediaPlayer: MediaPlayer? = null
-            var surface: Surface? = null
-            var textureView: TextureView? = null
-            var loadedClip: String? = null
-            var currentSegment: WalkVideoSegment = segment
-            var isPrepared: Boolean = false
-            var clipVideoWidth: Int = 256
-            var clipVideoHeight: Int = 456
-
-            fun applyCenterCrop(viewWidth: Int, viewHeight: Int) {
-                val tv = textureView ?: return
-                if (viewWidth <= 0 || viewHeight <= 0 || clipVideoWidth <= 0 || clipVideoHeight <= 0) return
-                val viewRatio = viewWidth.toFloat() / viewHeight.toFloat()
-                val videoRatio = clipVideoWidth.toFloat() / clipVideoHeight.toFloat()
-                val scaleX: Float
-                val scaleY: Float
-                if (videoRatio > viewRatio) {
-                    scaleX = videoRatio / viewRatio
-                    scaleY = 1f
-                } else {
-                    scaleX = 1f
-                    scaleY = viewRatio / videoRatio
-                }
-                val matrix = GraphicsMatrix().apply {
-                    setScale(scaleX, scaleY, viewWidth * 0.5f, viewHeight * 0.5f)
-                }
-                tv.setTransform(matrix)
-            }
-
-            fun loadSegment(seg: WalkVideoSegment, activeWalk: Boolean) {
-                currentSegment = seg
-                val surf = surface ?: return
-                if (loadedClip == seg.assetName && mediaPlayer != null) {
-                    if (isPrepared) {
-                        try {
-                            mediaPlayer?.seekTo(seg.startMs.coerceAtLeast(0))
-                        } catch (_: Exception) {
-                        }
-                    }
-                    updateSpeed(activeWalk)
-                    return
-                }
-                loadedClip = seg.assetName
-                isPrepared = false
-                try {
-                    mediaPlayer?.release()
-                } catch (_: Exception) {
-                }
-                mediaPlayer = null
-                try {
-                    val afd = context.assets.openFd("walk_videos/${seg.assetName}")
-                    val mp = MediaPlayer().apply {
-                        setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
-                        afd.close()
-                        setSurface(surf)
-                        isLooping = true
-                        setVolume(0f, 0f)
-                        setOnVideoSizeChangedListener { _, w, h ->
-                            if (w > 0 && h > 0) {
-                                clipVideoWidth = w
-                                clipVideoHeight = h
-                                textureView?.let { applyCenterCrop(it.width, it.height) }
-                            }
-                        }
-                        setOnPreparedListener { player ->
-                            isPrepared = true
-                            try {
-                                if (currentSegment.startMs > 0) {
-                                    player.seekTo(currentSegment.startMs)
-                                }
-                                player.playbackParams = player.playbackParams.setSpeed(if (activeWalk) 1.15f else 0.85f)
-                            } catch (_: Exception) {
-                            }
-                            player.start()
-                        }
-                        prepareAsync()
-                    }
-                    mediaPlayer = mp
-                } catch (_: Exception) {
-                }
-            }
-
-            fun updateSpeed(activeWalk: Boolean) {
-                val mp = mediaPlayer ?: return
-                try {
-                    if (isPrepared && mp.isPlaying) {
-                        mp.playbackParams = mp.playbackParams.setSpeed(if (activeWalk) 1.15f else 0.85f)
-                    }
-                } catch (_: Exception) {
-                }
-            }
-
-            fun checkSegmentLoop() {
-                val mp = mediaPlayer ?: return
-                val seg = currentSegment
-                if (!isPrepared || seg.endMs <= seg.startMs) return
-                try {
-                    if (mp.isPlaying && mp.currentPosition >= seg.endMs) {
-                        mp.seekTo(seg.startMs.coerceAtLeast(0))
-                    }
-                } catch (_: Exception) {
-                }
-            }
-
-            fun releaseAll() {
-                isPrepared = false
-                try {
-                    mediaPlayer?.release()
-                } catch (_: Exception) {
-                }
-                mediaPlayer = null
-                try {
-                    surface?.release()
-                } catch (_: Exception) {
-                }
-                surface = null
-                loadedClip = null
-            }
-        }
-    }
-
-    LaunchedEffect(segment, isActiveWalk) {
-        playerHolder.loadSegment(segment, isActiveWalk)
-        while (true) {
-            delay(180L)
-            playerHolder.checkSegmentLoop()
-        }
-    }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            playerHolder.releaseAll()
-        }
-    }
-
-    AndroidView(
-        modifier = modifier,
-        factory = { ctx ->
-            TextureView(ctx).apply {
-                playerHolder.textureView = this
-                surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                    override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
-                        playerHolder.surface = Surface(st)
-                        playerHolder.applyCenterCrop(width, height)
-                        playerHolder.loadSegment(playerHolder.currentSegment, isActiveWalk)
-                    }
-
-                    override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
-                        playerHolder.applyCenterCrop(width, height)
-                    }
-
-                    override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
-                        playerHolder.releaseAll()
-                        return true
-                    }
-
-                    override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
-                }
-            }
-        }
-    )
 }
 
 @Composable

@@ -192,6 +192,8 @@ fun WajehniTacticalApp(
                         Indoor3DWalkthroughScene(
                             activeHall = uiState.activeHall,
                             buildings = uiState.buildings,
+                            startBuildingId = uiState.startBuildingId,
+                            startFloor = uiState.startFloor,
                             currentStepIndex = uiState.currentStepIndex,
                             stepProgressFraction = uiState.stepProgressFraction,
                             isContinuousWalkActive = uiState.isContinuousWalkActive,
@@ -201,6 +203,7 @@ fun WajehniTacticalApp(
                             arWalkedMetersInStep = uiState.arWalkedMetersInStep,
                             isVoiceMuted = uiState.isVoiceMuted,
                             compass = compassTelemetry,
+                            onSelectStartLocation = viewModel::setStartingLocation,
                             onSelectStep = viewModel::selectWalkthroughStep,
                             onNextStep = viewModel::nextWalkthroughStep,
                             onPreviousStep = viewModel::previousWalkthroughStep,

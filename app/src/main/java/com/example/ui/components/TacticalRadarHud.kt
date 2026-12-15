@@ -75,7 +75,10 @@ fun MiniRadarWidget(
     buildings: List<CampusBuilding>,
     activeHall: CampusHall,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    startBuildingId: Int = 1,
+    currentStepIndex: Int = 0,
+    stepProgressFraction: Float = 0f
 ) {
     val infiniteTransition = rememberInfiniteTransition(label = "mini_radar")
     val sweepAngle by infiniteTransition.animateFloat(
@@ -153,29 +156,72 @@ fun MiniRadarWidget(
                     )
                 }
 
-                // Building Blips rotated relative to user azimuth
-                buildings.forEach { b ->
+                fun blipOffset(b: CampusBuilding): Offset {
                     val relRad = Math.toRadians((b.radarAngleDeg - compass.azimuthDegrees - 90f).toDouble())
                     val dist = radius * 0.75f * b.radarDistanceRatio
-                    val bx = center.x + (cos(relRad) * dist).toFloat()
-                    val by = center.y + (sin(relRad) * dist).toFloat()
-                    drawCircle(
-                        color = b.tacticalColor,
-                        radius = if (b.id == activeHall.buildingId) 4.2f else 2.8f,
-                        center = Offset(bx, by)
+                    return Offset(
+                        x = center.x + (cos(relRad) * dist).toFloat(),
+                        y = center.y + (sin(relRad) * dist).toFloat()
                     )
                 }
 
-                // Active Hall Target Lock Blip
-                val targetRad = Math.toRadians((activeHall.radarAzimuthDeg - compass.azimuthDegrees - 90f).toDouble())
-                val tx = center.x + (cos(targetRad) * radius * 0.6f).toFloat()
-                val ty = center.y + (sin(targetRad) * radius * 0.6f).toFloat()
-                drawCircle(
-                    color = NeonEmerald,
-                    radius = 5f,
-                    center = Offset(tx, ty),
-                    style = Stroke(width = 1.5f)
+                // Building Blips rotated relative to user azimuth
+                buildings.forEach { b ->
+                    val pt = blipOffset(b)
+                    drawCircle(
+                        color = b.tacticalColor,
+                        radius = when (b.id) {
+                            activeHall.buildingId, startBuildingId -> 3.6f
+                            else -> 2.3f
+                        },
+                        center = pt
+                    )
+                }
+
+                // Live Connected Route Line: Start Building (Cyan) -> Central Plaza / Skybridge -> Destination Building (Emerald)
+                val startBld = buildings.find { it.id == startBuildingId } ?: buildings.first()
+                val destBld = buildings.find { it.id == activeHall.buildingId } ?: startBld
+                val startPt = blipOffset(startBld)
+                val destPt = blipOffset(destBld)
+                val midPt = Offset(
+                    x = (startPt.x + destPt.x) * 0.35f + center.x * 0.30f,
+                    y = (startPt.y + destPt.y) * 0.35f + center.y * 0.30f
                 )
+
+                val routePath = Path().apply {
+                    moveTo(startPt.x, startPt.y)
+                    lineTo(midPt.x, midPt.y)
+                    lineTo(destPt.x, destPt.y)
+                }
+                drawPath(
+                    path = routePath,
+                    color = NeonEmerald.copy(alpha = 0.85f),
+                    style = Stroke(width = 2.2f, cap = StrokeCap.Round)
+                )
+
+                // Start Building Blip (Cyan)
+                drawCircle(color = NeonCyan, radius = 3.8f, center = startPt)
+                // Destination Building Blip (Emerald Lock Ring)
+                drawCircle(color = NeonEmerald, radius = 4.6f, center = destPt, style = Stroke(width = 1.6f))
+
+                // Moving White/Gold User Position Dot interpolated along the route line
+                val totalSteps = activeHall.steps.size.coerceAtLeast(1)
+                val tTotal = ((currentStepIndex + stepProgressFraction) / totalSteps).coerceIn(0f, 1f)
+                val userPt = if (tTotal <= 0.5f) {
+                    val segT = tTotal * 2f
+                    Offset(
+                        x = startPt.x + (midPt.x - startPt.x) * segT,
+                        y = startPt.y + (midPt.y - startPt.y) * segT
+                    )
+                } else {
+                    val segT = (tTotal - 0.5f) * 2f
+                    Offset(
+                        x = midPt.x + (destPt.x - midPt.x) * segT,
+                        y = midPt.y + (destPt.y - midPt.y) * segT
+                    )
+                }
+                drawCircle(color = TacticalGold, radius = 3.4f, center = userPt)
+                drawCircle(color = Color.White, radius = 1.9f, center = userPt)
             }
         }
 

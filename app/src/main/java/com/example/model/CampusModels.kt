@@ -207,70 +207,114 @@ object CampusRouteGraph {
         }
         pathEdges.reverse()
 
+        val verticalEdge = pathEdges.firstOrNull { it.isStair }
+        val bridgeEdges = pathEdges.filter { it.isBridge }
+        val groundEdges = pathEdges.filter { !it.isStair && !it.isBridge }
+
         val steps = mutableListOf<NavigationStep>()
         var idx = 1
+
+        // 1. Starting Point Departure
+        val startDesc = if (fromBuildingId == 1 && fromFloor == 0) {
+            "البوابة الرئيسية (مبنى 01)"
+        } else {
+            "${buildingShort(fromBuildingId)} (${if (fromFloor == 0) "الأرضي" else "العلوي"})"
+        }
         steps.add(
             NavigationStep(
                 stepIndex = idx++,
                 stage = StepStage.EXTERIOR,
-                title = "نقطة الانطلاق والممر الرئيسي",
-                instruction = "انطلق من الساحة الرئيسية عبر الممر المظلل باتجاه ${buildingShort(targetBuildingId)}.",
-                voiceGuidanceArabic = "ابدأ التوجه نحو ${buildingShort(targetBuildingId)} عبر الممر الرئيسي المظلل.",
-                distanceMeters = 25,
+                title = "الانطلاق من $startDesc",
+                instruction = if (fromBuildingId == targetBuildingId) {
+                    "توجّه من نقطة البداية داخل ${buildingShort(targetBuildingId)} نحو الجناح المطلوب."
+                } else {
+                    "انطلق من $startDesc عبر الممر المظلل باتجاه ${buildingShort(targetBuildingId)}."
+                },
+                voiceGuidanceArabic = "ابدأ التوجه من $startDesc نحو ${buildingShort(targetBuildingId)}.",
+                distanceMeters = 20,
                 landmarkIconType = "GATE",
                 targetTurnAngle = 0f
             )
         )
 
-        val verticalEdge = pathEdges.firstOrNull { it.isStair }
-        val bridgeEdges = pathEdges.filter { it.isBridge }
+        // 2. Courtyard / Skybridge Transit (when moving between two different buildings)
+        if (fromBuildingId != targetBuildingId) {
+            if (bridgeEdges.isNotEmpty() && fromFloor == 2 && targetFloor == 2) {
+                val summary = bridgeEdges.joinToString(" ثم ") { it.label }
+                steps.add(
+                    NavigationStep(
+                        stepIndex = idx++,
+                        stage = StepStage.CORRIDOR,
+                        title = "عبور الجسر العلوي",
+                        instruction = "اعبر عبر $summary وصولاً إلى ${buildingShort(targetBuildingId)}.",
+                        voiceGuidanceArabic = "اعبر ${bridgeEdges.first().label} باتجاه ${buildingShort(targetBuildingId)}.",
+                        distanceMeters = bridgeEdges.sumOf { it.distMeters }.coerceAtLeast(18),
+                        landmarkIconType = "BRIDGE",
+                        targetTurnAngle = if (targetBuildingId >= 7) 30f else -30f,
+                        sideDoorsInSegment = sideDoors
+                    )
+                )
+            } else {
+                val transitSummary = if (groundEdges.isNotEmpty()) {
+                    groundEdges.joinToString(" ← ") { it.label }
+                } else {
+                    "الممر المظلل عبر الساحة الوسطى نحو ${buildingShort(targetBuildingId)}"
+                }
+                steps.add(
+                    NavigationStep(
+                        stepIndex = idx++,
+                        stage = StepStage.EXTERIOR,
+                        title = "عبور الساحة نحو ${buildingShort(targetBuildingId)}",
+                        instruction = "اسلك $transitSummary حتى تصل إلى مدخل ${buildingShort(targetBuildingId)}.",
+                        voiceGuidanceArabic = "توجّه عبر الساحة إلى مدخل ${buildingShort(targetBuildingId)}.",
+                        distanceMeters = groundEdges.sumOf { it.distMeters }.coerceIn(18, 85),
+                        landmarkIconType = "GATE",
+                        targetTurnAngle = 0f
+                    )
+                )
+            }
+        }
 
-        if (verticalEdge != null) {
+        // 3. Target Building Entrance & Same-Building Staircase / Elevator (strictly targetBuildingId's own stairs)
+        val needsVerticalAtTarget = (fromBuildingId != targetBuildingId && targetFloor == 2 && fromFloor == 0) ||
+            (fromBuildingId == targetBuildingId && fromFloor != targetFloor) ||
+            (verticalEdge != null && fromFloor != targetFloor && bridgeEdges.isEmpty())
+        if (needsVerticalAtTarget) {
+            val targetVLabel = if (wheelchairOnly) {
+                "ادخل ${buildingShort(targetBuildingId)} واستخدم المصعد الكهربائي المجهز للكراسي المتحركة"
+            } else {
+                "ادخل ${buildingShort(targetBuildingId)} و${if (targetFloor == 2) "اصعد" else "انزل"} عبر ${stairLabel(targetBuildingId)}"
+            }
             steps.add(
                 NavigationStep(
                     stepIndex = idx++,
                     stage = StepStage.VERTICAL,
-                    title = if (targetFloor == 2) "الصعود للدور العلوي" else "النزول للدور الأرضي",
-                    instruction = verticalEdge.label,
-                    voiceGuidanceArabic = verticalEdge.label,
-                    distanceMeters = verticalEdge.distMeters,
+                    title = if (targetFloor == 2) "مدخل ${buildingShort(targetBuildingId)} والصعود للعلوي" else "مدخل ${buildingShort(targetBuildingId)} والنزول للأرضي",
+                    instruction = targetVLabel,
+                    voiceGuidanceArabic = targetVLabel,
+                    distanceMeters = 14,
                     landmarkIconType = "ELEVATOR",
                     targetTurnAngle = 0f
                 )
             )
         }
 
-        if (bridgeEdges.isNotEmpty()) {
-            val summary = bridgeEdges.joinToString(" ثم ") { it.label }
-            steps.add(
-                NavigationStep(
-                    stepIndex = idx++,
-                    stage = StepStage.CORRIDOR,
-                    title = "عبور الجسر العلوي والممر",
-                    instruction = "اعبر عبر $summary وصولاً إلى جناح ${buildingShort(targetBuildingId)}.",
-                    voiceGuidanceArabic = "اعبر ${bridgeEdges.first().label} باتجاه ${buildingShort(targetBuildingId)}.",
-                    distanceMeters = bridgeEdges.sumOf { it.distMeters },
-                    landmarkIconType = "BRIDGE",
-                    targetTurnAngle = if (targetBuildingId >= 7) 45f else -45f,
-                    sideDoorsInSegment = sideDoors
-                )
+        // 4. Target Floor Corridor
+        steps.add(
+            NavigationStep(
+                stepIndex = idx++,
+                stage = StepStage.CORRIDOR,
+                title = "الممر الداخلي لجناح ${buildingShort(targetBuildingId)}",
+                instruction = "تقدّم في الممر الداخلي ${if (targetFloor == 0) "بالدور الأرضي" else "بالدور العلوي"} مروراً بالقاعات المجاورة.",
+                voiceGuidanceArabic = "سر مباشرة داخل ممر ${buildingShort(targetBuildingId)}.",
+                distanceMeters = 18,
+                landmarkIconType = "CORRIDOR",
+                targetTurnAngle = 0f,
+                sideDoorsInSegment = sideDoors
             )
-        } else {
-            steps.add(
-                NavigationStep(
-                    stepIndex = idx++,
-                    stage = StepStage.CORRIDOR,
-                    title = "الممر الداخلي لجناح ${buildingShort(targetBuildingId)}",
-                    instruction = "تقدّم في الممر الداخلي ${if (targetFloor == 0) "بالدور الأرضي" else "بالدور العلوي"} مروراً بالقاعات المجاورة.",
-                    voiceGuidanceArabic = "سر مباشرة داخل ممر ${buildingShort(targetBuildingId)}.",
-                    distanceMeters = 18,
-                    landmarkIconType = "CORRIDOR",
-                    targetTurnAngle = 0f,
-                    sideDoorsInSegment = sideDoors
-                )
-            )
-        }
+        )
 
+        // 5. Arrival at Target Door
         steps.add(
             NavigationStep(
                 stepIndex = idx,
