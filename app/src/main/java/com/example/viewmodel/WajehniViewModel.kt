@@ -38,8 +38,10 @@ data class WajehniUiState(
     val glbLoadFailed: Boolean = false,
     val activeHall: CampusHall = CampusRepository.halls.firstOrNull { it.rawNumber == "124" }
         ?: CampusRepository.halls.first(),
-    val startBuildingId: Int = 1,
-    val startFloor: Int = 0,
+    val startHall: CampusHall = CampusRepository.defaultStartHall,
+    val startBuildingId: Int = CampusRepository.defaultStartHall.buildingId,
+    val startFloor: Int = CampusRepository.defaultStartHall.floorNumber,
+    val isNavigationStarted: Boolean = false,
     val currentStepIndex: Int = 0,
     val isContinuousWalkActive: Boolean = false,
     val stepProgressFraction: Float = 0f,
@@ -132,19 +134,14 @@ class WajehniViewModel : ViewModel() {
             val nextWheelchair = !state.onlyWheelchairAccessible
             val updatedHalls = state.halls.map { h ->
                 h.copy(
-                    steps = CampusRouteGraph.buildRouteSteps(
-                        targetBuildingId = h.buildingId,
-                        targetFloor = h.floorNumber,
-                        targetCode = h.code,
-                        targetName = h.officialName,
-                        sideDoors = h.steps.lastOrNull()?.sideDoorsInSegment ?: emptyList(),
-                        fromBuildingId = state.startBuildingId,
-                        fromFloor = state.startFloor,
+                    steps = CampusRouteGraph.buildHallToHallRoute(
+                        fromHall = state.startHall,
+                        toHall = h,
                         wheelchairOnly = nextWheelchair
                     )
                 )
             }
-            val updatedActive = updatedHalls.find { it.code == state.activeHall.code } ?: state.activeHall
+            val updatedActive = updatedHalls.find { it.rawNumber == state.activeHall.rawNumber } ?: state.activeHall
             state.copy(
                 onlyWheelchairAccessible = nextWheelchair,
                 halls = updatedHalls,
@@ -202,37 +199,128 @@ class WajehniViewModel : ViewModel() {
         _uiState.update { it.copy(scheduleAlertDismissed = true) }
     }
 
-    fun setStartingLocation(buildingId: Int, floor: Int) {
+    fun setStartHall(hall: CampusHall) {
         stopContinuousWalk()
         _uiState.update { state ->
             val updatedHalls = state.halls.map { h ->
                 h.copy(
-                    steps = CampusRouteGraph.buildRouteSteps(
-                        targetBuildingId = h.buildingId,
-                        targetFloor = h.floorNumber,
-                        targetCode = h.code,
-                        targetName = h.officialName,
-                        sideDoors = h.steps.lastOrNull()?.sideDoorsInSegment ?: emptyList(),
-                        fromBuildingId = buildingId,
-                        fromFloor = floor,
+                    steps = CampusRouteGraph.buildHallToHallRoute(
+                        fromHall = hall,
+                        toHall = h,
                         wheelchairOnly = state.onlyWheelchairAccessible
                     )
                 )
             }
-            val updatedActive = updatedHalls.find { it.code == state.activeHall.code } ?: state.activeHall
+            val updatedActive = updatedHalls.find { it.rawNumber == state.activeHall.rawNumber } ?: state.activeHall
             state.copy(
-                startBuildingId = buildingId,
-                startFloor = floor,
+                startHall = hall,
+                startBuildingId = hall.buildingId,
+                startFloor = hall.floorNumber,
                 halls = updatedHalls,
                 activeHall = updatedActive,
+                isNavigationStarted = false,
                 currentStepIndex = 0,
                 stepProgressFraction = 0f,
                 arWalkedMetersInStep = 0f,
                 corridorYawOffset = 0f
             )
         }
-        val bLabel = _uiState.value.buildings.find { it.id == buildingId }?.shortTitle ?: "نقطة البداية"
-        speakArabic("تم تحديث نقطة الانطلاق إلى $bLabel.")
+        speakArabic("تم تحديد موقعك الحالي عند ${hall.officialName} في ${hall.buildingName}.")
+    }
+
+    fun setDestinationHall(hall: CampusHall) {
+        stopContinuousWalk()
+        _uiState.update { state ->
+            val rebuilt = hall.copy(
+                steps = CampusRouteGraph.buildHallToHallRoute(
+                    fromHall = state.startHall,
+                    toHall = hall,
+                    wheelchairOnly = state.onlyWheelchairAccessible
+                )
+            )
+            val targetBuilding = state.buildings.find { it.id == hall.buildingId } ?: state.selectedBuilding
+            state.copy(
+                activeHall = rebuilt,
+                selectedBuilding = targetBuilding,
+                isNavigationStarted = false,
+                currentStepIndex = 0,
+                stepProgressFraction = 0f,
+                arWalkedMetersInStep = 0f,
+                corridorYawOffset = 0f
+            )
+        }
+        speakArabic("تم اختيار الوجهة: ${hall.officialName}. اضغط بدء التوجيه للانطلاق.")
+    }
+
+    fun swapStartAndDestination() {
+        stopContinuousWalk()
+        val prevStart = _uiState.value.startHall
+        val prevDest = _uiState.value.activeHall
+        _uiState.update { state ->
+            val updatedHalls = state.halls.map { h ->
+                h.copy(
+                    steps = CampusRouteGraph.buildHallToHallRoute(
+                        fromHall = prevDest,
+                        toHall = h,
+                        wheelchairOnly = state.onlyWheelchairAccessible
+                    )
+                )
+            }
+            val newDest = updatedHalls.find { it.rawNumber == prevStart.rawNumber } ?: prevStart
+            val targetBuilding = state.buildings.find { it.id == newDest.buildingId } ?: state.selectedBuilding
+            state.copy(
+                startHall = prevDest,
+                startBuildingId = prevDest.buildingId,
+                startFloor = prevDest.floorNumber,
+                activeHall = newDest,
+                selectedBuilding = targetBuilding,
+                isNavigationStarted = false,
+                currentStepIndex = 0,
+                stepProgressFraction = 0f,
+                arWalkedMetersInStep = 0f,
+                corridorYawOffset = 0f
+            )
+        }
+        speakArabic("تم تبديل نقطة الانطلاق والوجهة.")
+    }
+
+    fun startHallNavigation() {
+        stopContinuousWalk()
+        val state = _uiState.value
+        val rebuilt = state.activeHall.copy(
+            steps = CampusRouteGraph.buildHallToHallRoute(
+                fromHall = state.startHall,
+                toHall = state.activeHall,
+                wheelchairOnly = state.onlyWheelchairAccessible
+            )
+        )
+        val targetBuilding = state.buildings.find { it.id == rebuilt.buildingId } ?: state.selectedBuilding
+        _uiState.update {
+            it.copy(
+                activeHall = rebuilt,
+                selectedBuilding = targetBuilding,
+                currentScreen = TacticalScreen.WALKTHROUGH,
+                isNavigationStarted = true,
+                currentStepIndex = 0,
+                stepProgressFraction = 0f,
+                arWalkedMetersInStep = 0f,
+                corridorYawOffset = 0f
+            )
+        }
+        speakArabic("بدء التوجيه من ${state.startHall.officialName} إلى ${rebuilt.officialName}. المسافة الإجمالية ${rebuilt.totalDistanceMeters} متراً.")
+        startContinuousWalk()
+    }
+
+    fun stopHallNavigationToPlanner() {
+        stopContinuousWalk()
+        _uiState.update { it.copy(isNavigationStarted = false) }
+    }
+
+    fun setStartingLocation(buildingId: Int, floor: Int) {
+        val matched = _uiState.value.halls.firstOrNull { it.buildingId == buildingId && it.floorNumber == floor }
+            ?: _uiState.value.halls.firstOrNull { it.buildingId == buildingId }
+            ?: CampusRepository.defaultStartHall
+        setStartHall(matched)
     }
 
     fun launchAerialDropAndNavigate(hall: CampusHall) {
@@ -242,14 +330,9 @@ class WajehniViewModel : ViewModel() {
         val targetBuilding = state.buildings.find { it.id == hall.buildingId }
             ?: state.selectedBuilding
         val rebuiltHall = hall.copy(
-            steps = CampusRouteGraph.buildRouteSteps(
-                targetBuildingId = hall.buildingId,
-                targetFloor = hall.floorNumber,
-                targetCode = hall.code,
-                targetName = hall.officialName,
-                sideDoors = hall.steps.lastOrNull()?.sideDoorsInSegment ?: emptyList(),
-                fromBuildingId = state.startBuildingId,
-                fromFloor = state.startFloor,
+            steps = CampusRouteGraph.buildHallToHallRoute(
+                fromHall = state.startHall,
+                toHall = hall,
                 wheelchairOnly = state.onlyWheelchairAccessible
             )
         )
@@ -258,6 +341,7 @@ class WajehniViewModel : ViewModel() {
             it.copy(
                 activeHall = rebuiltHall,
                 selectedBuilding = targetBuilding,
+                isNavigationStarted = true,
                 currentStepIndex = 0,
                 stepProgressFraction = 0f,
                 arWalkedMetersInStep = 0f,
@@ -267,7 +351,7 @@ class WajehniViewModel : ViewModel() {
             )
         }
 
-        speakArabic("بدء التوجيه نحو ${rebuiltHall.officialName} في ${targetBuilding.shortTitle}.")
+        speakArabic("بدء التوجيه من ${state.startHall.officialName} نحو ${rebuiltHall.officialName} في ${targetBuilding.shortTitle}.")
 
         aerialDropJob = viewModelScope.launch {
             val startAlt = 280

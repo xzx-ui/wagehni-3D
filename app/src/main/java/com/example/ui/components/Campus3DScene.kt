@@ -687,6 +687,7 @@ fun Campus3DSceneScreen(
                     val badgeText = when (bld.id) {
                         13 -> "الكافتيريا"
                         14 -> "المكتبة"
+                        15 -> "المعرفة"
                         else -> bld.id.toString().padStart(2, '0')
                     }
                     Column(

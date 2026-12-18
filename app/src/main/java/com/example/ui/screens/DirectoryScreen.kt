@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.EventAvailable
 import androidx.compose.material.icons.filled.FlightLand
 import androidx.compose.material.icons.filled.LocationCity
 import androidx.compose.material.icons.filled.MeetingRoom
+import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Route
 import androidx.compose.material.icons.filled.Search
@@ -72,12 +73,14 @@ import com.example.ui.theme.TacticalTextSecondary
 fun DirectoryScreen(
     buildings: List<CampusBuilding>,
     halls: List<CampusHall>,
+    startHall: CampusHall,
     searchQuery: String,
     selectedCategory: HallCategory,
     onlyWheelchairAccessible: Boolean,
     onSearchQueryChange: (String) -> Unit,
     onSelectCategory: (HallCategory) -> Unit,
     onToggleWheelchair: () -> Unit,
+    onSetAsCurrentLocation: (CampusHall) -> Unit,
     onLaunchAerialDrop: (CampusHall) -> Unit,
     onSpeakHallSummary: (CampusHall) -> Unit,
     modifier: Modifier = Modifier
@@ -140,7 +143,7 @@ fun DirectoryScreen(
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "12 مبنى رئيساً • المسارات التفصيلية من البوابة إلى القاعة",
+                            text = "15 مبنىً وجناحاً • ${halls.size} قاعة ومعمل ومرفق موثّق • موقعك الحالي: ${startHall.code}",
                             style = MaterialTheme.typography.bodyMedium,
                             color = NeonCyan
                         )
@@ -400,18 +403,43 @@ fun DirectoryScreen(
                     Spacer(modifier = Modifier.height(8.dp))
 
                     Text(
-                        text = "النشاط الحالي: ${hall.currentTopic} (${hall.currentLecturer})",
+                        text = "${hall.doorPositionDesc} • ${hall.doorTypeLabel}",
                         style = MaterialTheme.typography.bodyMedium,
                         color = TacticalTextSecondary
                     )
 
                     Spacer(modifier = Modifier.height(12.dp))
 
-                    // Action Button: Drop & Navigate 3D
+                    // Action Buttons: Set as Current Location (موقعي الحالي) + Navigate Here (ابدأ التوجيه)
+                    val isStartHall = hall.graphNodeId == startHall.graphNodeId
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
+                        OutlinedButton(
+                            onClick = { onSetAsCurrentLocation(hall) },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("set_start_hall_${hall.rawNumber}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.MyLocation,
+                                contentDescription = null,
+                                tint = if (isStartHall) NeonEmerald else TacticalGold,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = if (isStartHall) "موقعي الحالي ✓" else "تعيين كموقعي",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isStartHall) NeonEmerald else TacticalGold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+
                         Button(
                             onClick = { onLaunchAerialDrop(hall) },
                             colors = ButtonDefaults.buttonColors(
@@ -420,18 +448,18 @@ fun DirectoryScreen(
                             ),
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
-                                .fillMaxWidth()
+                                .weight(1f)
                                 .testTag("drop_and_navigate_${hall.rawNumber}")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.FlightLand,
                                 contentDescription = null,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(16.dp)
                             )
-                            Spacer(modifier = Modifier.width(6.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
                             Text(
-                                text = "هبوط وملاحة 3D",
-                                style = MaterialTheme.typography.labelLarge,
+                                text = "توجيه إلى هنا",
+                                style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
                                 softWrap = false

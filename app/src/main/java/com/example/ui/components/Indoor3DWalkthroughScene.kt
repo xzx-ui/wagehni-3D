@@ -49,12 +49,14 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.ShareLocation
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.ViewInAr
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -270,9 +272,12 @@ private fun slabHeightAtZ(camZ: Float, isUpperRoute: Boolean): Float {
 @Composable
 fun Indoor3DWalkthroughScene(
     activeHall: CampusHall,
+    startHall: CampusHall,
+    halls: List<CampusHall>,
     buildings: List<CampusBuilding>,
     startBuildingId: Int,
     startFloor: Int,
+    isNavigationStarted: Boolean,
     currentStepIndex: Int,
     stepProgressFraction: Float,
     isContinuousWalkActive: Boolean,
@@ -282,6 +287,10 @@ fun Indoor3DWalkthroughScene(
     arWalkedMetersInStep: Float,
     isVoiceMuted: Boolean,
     compass: CompassTelemetry,
+    onSelectStartHall: (CampusHall) -> Unit,
+    onSelectDestinationHall: (CampusHall) -> Unit,
+    onSwapStartAndDestination: () -> Unit,
+    onStartHallNavigation: () -> Unit,
     onSelectStartLocation: (Int, Int) -> Unit,
     onSelectStep: (Int) -> Unit,
     onNextStep: () -> Unit,
@@ -301,7 +310,8 @@ fun Indoor3DWalkthroughScene(
     val buildingColor = buildings.find { it.id == activeHall.buildingId }?.tacticalColor ?: NeonCyan
     val wingInfo = remember(activeHall) { CampusRepository.getWingRenderInfo(activeHall) }
 
-    var startMenuExpanded by remember { mutableStateOf(false) }
+    var showOriginPicker by remember { mutableStateOf(false) }
+    var showDestinationPicker by remember { mutableStateOf(false) }
 
     var hasCameraPermission by remember {
         mutableStateOf(
@@ -503,108 +513,171 @@ fun Indoor3DWalkthroughScene(
 
             Spacer(modifier = Modifier.height(6.dp))
 
-            // Compact Origin -> Destination Bar ("من (نقطة البداية): [DropdownChip] ← إلى: [activeHall.code]")
-            val startLabel = when {
-                startBuildingId == 1 && startFloor == 0 -> "البوابة الرئيسية (مبنى 01)"
-                else -> {
-                    val bTitle = buildings.find { it.id == startBuildingId }?.shortTitle ?: "مبنى $startBuildingId"
-                    if (startBuildingId in 1..12) "$bTitle (${if (startFloor == 0) "الأرضي" else "العلوي"})" else bTitle
-                }
-            }
+            // Interactive Per-Hall Origin -> Destination Route Selector Bar (موقعي الحالي ⇄ الوجهة -> بدء التوجيه)
             Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = Color.Black.copy(alpha = 0.78f),
+                shape = RoundedCornerShape(16.dp),
+                color = Color.Black.copy(alpha = 0.84f),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(1.dp, NeonCyan.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                    .border(
+                        width = 1.2.dp,
+                        color = if (isNavigationStarted) NeonEmerald.copy(alpha = 0.65f) else NeonCyan.copy(alpha = 0.6f),
+                        shape = RoundedCornerShape(16.dp)
+                    )
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box {
+                Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        // Current Location Picker Chip
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
+                                .weight(1f)
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(TacticalDeepNavy)
-                                .border(1.dp, NeonCyan.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
-                                .clickable { startMenuExpanded = true }
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                .border(1.dp, NeonCyan.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+                                .clickable { showOriginPicker = true }
+                                .padding(horizontal = 8.dp, vertical = 6.dp)
                                 .testTag("starting_location_chip")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.MyLocation,
-                                contentDescription = null,
+                                contentDescription = "موقعي الحالي",
                                 tint = NeonCyan,
                                 modifier = Modifier.size(14.dp)
                             )
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = "من: $startLabel",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = TacticalTextPrimary,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "موقعي الحالي",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = NeonCyan,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    text = "${startHall.code} • ${startHall.buildingName}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = TacticalTextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                             Icon(
                                 imageVector = Icons.Default.ArrowDropDown,
-                                contentDescription = "تغيير نقطة البداية",
+                                contentDescription = "تغيير موقعي الحالي",
                                 tint = NeonCyan,
                                 modifier = Modifier.size(18.dp)
                             )
                         }
 
-                        DropdownMenu(
-                            expanded = startMenuExpanded,
-                            onDismissRequest = { startMenuExpanded = false },
-                            modifier = Modifier.background(TacticalDeepNavy)
+                        // Swap Button
+                        IconButton(
+                            onClick = onSwapStartAndDestination,
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(TacticalCardSurface)
+                                .border(1.dp, TacticalGold.copy(alpha = 0.55f), CircleShape)
                         ) {
-                            DropdownMenuItem(
-                                text = { Text("البوابة الرئيسية (مبنى 01)", color = TacticalTextPrimary) },
-                                onClick = {
-                                    startMenuExpanded = false
-                                    onSelectStartLocation(1, 0)
-                                }
+                            Icon(
+                                imageVector = Icons.Default.SwapHoriz,
+                                contentDescription = "تبديل البداية والوجهة",
+                                tint = TacticalGold,
+                                modifier = Modifier.size(18.dp)
                             )
-                            DropdownMenuItem(
-                                text = { Text("الكافتيريا (الساحة الوسطى)", color = TacticalTextPrimary) },
-                                onClick = {
-                                    startMenuExpanded = false
-                                    onSelectStartLocation(13, 0)
-                                }
+                        }
+
+                        // Destination Picker Chip
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(TacticalDeepNavy)
+                                .border(1.dp, NeonEmerald.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
+                                .clickable { showDestinationPicker = true }
+                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                                .testTag("destination_location_chip")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Flag,
+                                contentDescription = "الوجهة",
+                                tint = NeonEmerald,
+                                modifier = Modifier.size(14.dp)
                             )
-                            DropdownMenuItem(
-                                text = { Text("المكتبة الرئيسية", color = TacticalTextPrimary) },
-                                onClick = {
-                                    startMenuExpanded = false
-                                    onSelectStartLocation(14, 0)
-                                }
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "الوجهة",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = NeonEmerald,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    text = "${activeHall.code} • ${activeHall.buildingName}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = TacticalTextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Default.ArrowDropDown,
+                                contentDescription = "تغيير الوجهة",
+                                tint = NeonEmerald,
+                                modifier = Modifier.size(18.dp)
                             )
-                            buildings.filter { it.id in 1..12 }.forEach { bld ->
-                                DropdownMenuItem(
-                                    text = { Text("${bld.shortTitle} (الأرضي)", color = TacticalTextPrimary) },
-                                    onClick = {
-                                        startMenuExpanded = false
-                                        onSelectStartLocation(bld.id, 0)
-                                    }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    // Route Telemetry + Explicit "بدء التوجيه" Button when route is planned!
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${activeHall.totalDistanceMeters} م • ~${activeHall.estimatedWalkMinutes} د • ${activeHall.steps.size} خطوات • ${activeHall.doorTypeLabel}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TacticalGold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (!isNavigationStarted) {
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Button(
+                                onClick = onStartHallNavigation,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = NeonEmerald,
+                                    contentColor = TacticalObsidian
+                                ),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.testTag("start_route_guidance_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.PlayArrow,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(3.dp))
+                                Text(
+                                    text = "بدء التوجيه",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
                         }
                     }
-
-                    Text(
-                        text = "← إلى: ${activeHall.code}",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = NeonEmerald,
-                        maxLines = 1,
-                        softWrap = false
-                    )
                 }
             }
         }
@@ -699,7 +772,9 @@ fun Indoor3DWalkthroughScene(
                     }
 
                     Button(
-                        onClick = onToggleContinuousWalk,
+                        onClick = {
+                            if (!isNavigationStarted) onStartHallNavigation() else onToggleContinuousWalk()
+                        },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = if (isContinuousWalkActive) TacticalGold else NeonCyan,
                             contentColor = TacticalObsidian
@@ -760,6 +835,29 @@ fun Indoor3DWalkthroughScene(
                     }
                 }
             }
+        }
+        if (showOriginPicker) {
+            HallRoutePickerDialog(
+                title = "تحديد موقعي الحالي (نقطة الانطلاق)",
+                isOriginPicker = true,
+                buildings = buildings,
+                halls = halls,
+                selectedHall = startHall,
+                onSelectHall = onSelectStartHall,
+                onDismiss = { showOriginPicker = false }
+            )
+        }
+
+        if (showDestinationPicker) {
+            HallRoutePickerDialog(
+                title = "تحديد القاعة أو المرفق الوجهة",
+                isOriginPicker = false,
+                buildings = buildings,
+                halls = halls,
+                selectedHall = activeHall,
+                onSelectHall = onSelectDestinationHall,
+                onDismiss = { showDestinationPicker = false }
+            )
         }
     }
 }

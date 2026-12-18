@@ -175,12 +175,14 @@ fun WajehniTacticalApp(
                         DirectoryScreen(
                             buildings = uiState.buildings,
                             halls = uiState.halls,
+                            startHall = uiState.startHall,
                             searchQuery = uiState.searchQuery,
                             selectedCategory = uiState.selectedCategory,
                             onlyWheelchairAccessible = uiState.onlyWheelchairAccessible,
                             onSearchQueryChange = viewModel::updateSearchQuery,
                             onSelectCategory = viewModel::selectCategory,
                             onToggleWheelchair = viewModel::toggleWheelchairFilter,
+                            onSetAsCurrentLocation = viewModel::setStartHall,
                             onLaunchAerialDrop = viewModel::launchAerialDropAndNavigate,
                             onSpeakHallSummary = { hall ->
                                 viewModel.speakArabic("${hall.officialName} في ${hall.buildingName} ${hall.floorLabel}")
@@ -191,9 +193,12 @@ fun WajehniTacticalApp(
                     TacticalScreen.WALKTHROUGH -> {
                         Indoor3DWalkthroughScene(
                             activeHall = uiState.activeHall,
+                            startHall = uiState.startHall,
+                            halls = uiState.halls,
                             buildings = uiState.buildings,
                             startBuildingId = uiState.startBuildingId,
                             startFloor = uiState.startFloor,
+                            isNavigationStarted = uiState.isNavigationStarted,
                             currentStepIndex = uiState.currentStepIndex,
                             stepProgressFraction = uiState.stepProgressFraction,
                             isContinuousWalkActive = uiState.isContinuousWalkActive,
@@ -203,6 +208,10 @@ fun WajehniTacticalApp(
                             arWalkedMetersInStep = uiState.arWalkedMetersInStep,
                             isVoiceMuted = uiState.isVoiceMuted,
                             compass = compassTelemetry,
+                            onSelectStartHall = viewModel::setStartHall,
+                            onSelectDestinationHall = viewModel::setDestinationHall,
+                            onSwapStartAndDestination = viewModel::swapStartAndDestination,
+                            onStartHallNavigation = viewModel::startHallNavigation,
                             onSelectStartLocation = viewModel::setStartingLocation,
                             onSelectStep = viewModel::selectWalkthroughStep,
                             onNextStep = viewModel::nextWalkthroughStep,

@@ -19,3 +19,5 @@ debug.keystore
 .antigravity/
 .aistudio/
 .vscode/
+compus_references/
+*.blend1
