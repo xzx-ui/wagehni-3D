@@ -21,3 +21,5 @@ debug.keystore
 .vscode/
 compus_references/
 *.blend1
+__pycache__/
+*.pyc
