@@ -1,9 +1,15 @@
 package com.example
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -29,6 +35,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.model.CampusRouteGraph
 import com.example.sensors.TacticalCompassManager
 import com.example.ui.components.AerialDropOverlay
 import com.example.ui.components.Campus3DSceneScreen
@@ -74,17 +81,44 @@ fun WajehniTacticalApp(
     val compassManager = remember {
         TacticalCompassManager(
             context = context,
-            onStepDisplacementMeters = { meters ->
+            onStepDisplacementMeters = { meters, azimuth ->
                 if (viewModel.uiState.value.currentScreen == TacticalScreen.WALKTHROUGH) {
-                    viewModel.onVisualInertialStep(meters)
+                    viewModel.onVisualInertialStep(meters, azimuth)
                 }
             }
         )
     }
     val compassTelemetry by compassManager.telemetry.collectAsStateWithLifecycle()
 
+    val activityRecognitionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) compassManager.registerStepDetector()
+    }
+
     LaunchedEffect(Unit) {
         viewModel.initTts(context)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.ACTIVITY_RECOGNITION
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                activityRecognitionLauncher.launch(Manifest.permission.ACTIVITY_RECOGNITION)
+            }
+        }
+    }
+
+    val activeRoutePolyline = remember(
+        uiState.startHall.graphNodeId,
+        uiState.activeHall.graphNodeId,
+        uiState.onlyWheelchairAccessible
+    ) {
+        CampusRouteGraph.buildFullRoutePolyline(
+            fromHall = uiState.startHall,
+            toHall = uiState.activeHall,
+            wheelchairOnly = uiState.onlyWheelchairAccessible
+        )
     }
 
     DisposableEffect(Unit) {
@@ -205,6 +239,9 @@ fun WajehniTacticalApp(
                             corridorYawOffset = uiState.corridorYawOffset,
                             isArCameraMode = uiState.isArCameraMode,
                             isSplitArView = uiState.isSplitArView,
+                            useCompassCameraSync = uiState.useCompassCameraSync,
+                            onlyWheelchairAccessible = uiState.onlyWheelchairAccessible,
+                            routeWaypoints = activeRoutePolyline,
                             arWalkedMetersInStep = uiState.arWalkedMetersInStep,
                             isVoiceMuted = uiState.isVoiceMuted,
                             compass = compassTelemetry,
@@ -221,6 +258,7 @@ fun WajehniTacticalApp(
                             onResetCorridorYaw = viewModel::resetCorridorYaw,
                             onToggleArCameraMode = viewModel::toggleArCameraMode,
                             onToggleSplitArView = viewModel::toggleSplitArView,
+                            onToggleCompassCameraSync = viewModel::toggleCompassCameraSync,
                             onToggleVoiceMute = viewModel::toggleVoiceMute,
                             onSpeakCurrentStep = {
                                 val step = uiState.activeHall.steps.getOrNull(uiState.currentStepIndex)
@@ -254,7 +292,8 @@ fun WajehniTacticalApp(
                 },
                 onManualAzimuthChange = compassManager::setSimulatedAzimuth,
                 onResumeHardwareSensor = compassManager::resumeHardwareSensor,
-                onDismiss = { viewModel.setRadarPopupOpen(false) }
+                onDismiss = { viewModel.setRadarPopupOpen(false) },
+                routeWaypoints = activeRoutePolyline
             )
         }
     }

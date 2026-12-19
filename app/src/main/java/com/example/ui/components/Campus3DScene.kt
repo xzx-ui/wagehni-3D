@@ -139,6 +139,7 @@ private class NativeFilamentHolder(
     val modelScale: Float,
     val groundWorldY: Float,
     val floor0Entities: IntArray,
+    val envFloor0Entities: IntArray,
     val floor1Entities: IntArray,
     val buildingBounds: Map<Int, BuildingWorldBounds>,
     var swapChain: SwapChain? = null,
@@ -237,7 +238,10 @@ fun Campus3DSceneScreen(
                 if (h.floor0Entities.isNotEmpty()) h.scene.addEntities(h.floor0Entities)
             }
             2 -> {
-                if (h.floor0Entities.isNotEmpty()) h.scene.removeEntities(h.floor0Entities)
+                val envSet = h.envFloor0Entities.toHashSet()
+                val nonEnvF0 = h.floor0Entities.filterNot { it in envSet }.toIntArray()
+                if (nonEnvF0.isNotEmpty()) h.scene.removeEntities(nonEnvF0)
+                if (h.envFloor0Entities.isNotEmpty()) h.scene.addEntities(h.envFloor0Entities)
                 if (h.floor1Entities.isNotEmpty()) h.scene.addEntities(h.floor1Entities)
             }
             else -> {
@@ -527,6 +531,7 @@ fun Campus3DSceneScreen(
                     }
 
                     val floor0List = ArrayList<Int>()
+                    val envFloor0List = ArrayList<Int>()
                     val floor1List = ArrayList<Int>()
 
                     // Accumulate exact union world-space AABB across ALL child primitives of each building!
@@ -557,10 +562,12 @@ fun Campus3DSceneScreen(
 
                         val ancNames = collectAncestorNames(ent)
                         val isFloor1 = ancNames.any { it.endsWith("_Floor1", ignoreCase = true) }
+                        val isEnvF0 = !isFloor1 && ancNames.any { it.contains("Campus_Environment_Floor0", ignoreCase = true) }
                         if (isFloor1) {
                             floor1List.add(ent)
                         } else {
                             floor0List.add(ent)
+                            if (isEnvF0) envFloor0List.add(ent)
                         }
 
                         val matchedBuilding = buildings.find { bld ->
@@ -639,6 +646,7 @@ fun Campus3DSceneScreen(
                         modelScale = scale,
                         groundWorldY = groundYWorld,
                         floor0Entities = floor0List.toIntArray(),
+                        envFloor0Entities = envFloor0List.toIntArray(),
                         floor1Entities = floor1List.toIntArray(),
                         buildingBounds = finalBounds
                     )

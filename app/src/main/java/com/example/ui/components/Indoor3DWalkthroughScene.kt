@@ -49,6 +49,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Pause
@@ -60,8 +61,6 @@ import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.ViewInAr
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -102,9 +101,10 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.model.CampusBuilding
 import com.example.model.CampusHall
-import com.example.model.CampusRepository
+import com.example.model.CampusRouteGraph
 import com.example.model.NavigationStep
 import com.example.model.StepStage
+import com.example.model.Vec3
 import com.example.sensors.CompassTelemetry
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.NeonEmerald
@@ -131,11 +131,12 @@ import com.google.android.filament.gltfio.FilamentAsset
 import com.google.android.filament.gltfio.ResourceLoader
 import com.google.android.filament.gltfio.UbershaderProvider
 import com.google.android.filament.utils.Utils
-import kotlinx.coroutines.delay
 import java.nio.ByteBuffer
 import kotlin.math.abs
 import kotlin.math.acos
+import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -145,6 +146,12 @@ private data class ProjectedDoorPlaque(
     val title: String,
     val screenPos: Offset,
     val isTarget: Boolean
+)
+
+private data class NavMarkerHandle(
+    val name: String,
+    val transformEntity: Int,
+    val renderableEntities: IntArray
 )
 
 private class WalkthroughFilamentHolder(
@@ -162,10 +169,13 @@ private class WalkthroughFilamentHolder(
     val materialProvider: UbershaderProvider,
     val assetLoader: AssetLoader,
     val resourceLoader: ResourceLoader,
-    val asset: FilamentAsset,
-    val nodeEntities: Map<String, IntArray>,
-    val targetFrameRootEntity: Int,
-    val targetFrameBaseTransform: FloatArray,
+    val campusAsset: FilamentAsset,
+    val navAsset: FilamentAsset?,
+    val floor0Entities: IntArray,
+    val floor1Entities: IntArray,
+    val segMarkers: List<NavMarkerHandle>,
+    val chevMarkers: List<NavMarkerHandle>,
+    val targetMarker: NavMarkerHandle?,
     var swapChain: SwapChain? = null,
     var isDestroyed: Boolean = false
 )
@@ -182,17 +192,14 @@ private fun Modifier.plaqueCenterAtScreenPx(screenPos: Offset): Modifier =
         }
     }
 
-/**
- * Formats ONE clean, centered, non-duplicated Arabic door plaque title (never "القبول والتسجيل • القبول والتسجيل").
- */
 private fun formatCleanDoorTitle(hall: CampusHall): String {
     val code = hall.code.trim()
     val official = hall.officialName.trim()
     return when {
         official.equals(code, ignoreCase = true) -> official
-        official.contains(hall.rawNumber, ignoreCase = true) -> official
+        official.contains(hall.rawNumber, ignoreCase = true) -> code
         code.contains(official, ignoreCase = true) -> code
-        hall.rawNumber.any { it.isDigit() } -> "$code • $official"
+        hall.rawNumber.any { it.isDigit() } -> code
         else -> official
     }
 }
@@ -204,11 +211,10 @@ private fun eulerToQuaternion(yawDeg: Float, pitchDeg: Float, out: FloatArray) {
     val sy = sin(hy).toFloat()
     val cp = cos(hp).toFloat()
     val sp = sin(hp).toFloat()
-    // q = q_y(yaw) * q_x(pitch)
-    out[0] = cy * sp        // qx
-    out[1] = sy * cp        // qy
-    out[2] = -sy * sp       // qz
-    out[3] = cy * cp        // qw
+    out[0] = cy * sp
+    out[1] = sy * cp
+    out[2] = -sy * sp
+    out[3] = cy * cp
 }
 
 private fun slerpQuaternion(q0: FloatArray, q1: FloatArray, t: Float, out: FloatArray) {
@@ -246,27 +252,111 @@ private fun slerpQuaternion(q0: FloatArray, q1: FloatArray, t: Float, out: Float
     out[3] = rw * invLen
 }
 
-/**
- * Rotates OpenGL forward vector `(0, 0, -1)` by unit quaternion `q = (qx, qy, qz, qw)`.
- */
 private fun quaternionForward(q: FloatArray, outFwd: FloatArray) {
     val qx = q[0]
     val qy = q[1]
     val qz = q[2]
     val qw = q[3]
-    // q * (0, 0, -1) * q_conj
     outFwd[0] = -2f * (qx * qz + qw * qy)
     outFwd[1] = -2f * (qy * qz - qw * qx)
     outFwd[2] = -(1f - 2f * (qx * qx + qy * qy))
 }
 
-private fun slabHeightAtZ(camZ: Float, isUpperRoute: Boolean): Float {
-    if (!isUpperRoute) return 0f
-    return when {
-        camZ >= -1.0f -> 0f
-        camZ <= -9.0f -> 4.20f
-        else -> (((-camZ - 1.0f) / 8.0f).coerceIn(0f, 1f)) * 4.20f
+private fun vecDist(a: Vec3, b: Vec3): Float {
+    val dx = b.x - a.x
+    val dy = b.y - a.y
+    val dz = b.z - a.z
+    return sqrt(dx * dx + dy * dy + dz * dz)
+}
+
+private fun lerpVec(a: Vec3, b: Vec3, t: Float): Vec3 =
+    Vec3(
+        x = a.x + (b.x - a.x) * t,
+        y = a.y + (b.y - a.y) * t,
+        z = a.z + (b.z - a.z) * t
+    )
+
+private fun samplePolylineAtFraction(pts: List<Vec3>, fraction: Float): Vec3 {
+    if (pts.isEmpty()) return Vec3(0f, 0f, 0f)
+    if (pts.size == 1) return pts[0]
+    val clamped = fraction.coerceIn(0f, 1f)
+    val cum = FloatArray(pts.size)
+    for (i in 1 until pts.size) {
+        cum[i] = cum[i - 1] + vecDist(pts[i - 1], pts[i])
     }
+    val total = cum.last()
+    if (total < 1e-4f) return pts.last()
+    val target = total * clamped
+    for (i in 1 until pts.size) {
+        if (cum[i] >= target) {
+            val segLen = (cum[i] - cum[i - 1]).coerceAtLeast(1e-4f)
+            return lerpVec(pts[i - 1], pts[i], ((target - cum[i - 1]) / segLen).coerceIn(0f, 1f))
+        }
+    }
+    return pts.last()
+}
+
+private fun samplePolylineLookAhead(pts: List<Vec3>, fraction: Float, aheadMeters: Float): Vec3 {
+    if (pts.size < 2) return pts.lastOrNull() ?: Vec3(0f, 0f, -1f)
+    val cum = FloatArray(pts.size)
+    for (i in 1 until pts.size) {
+        cum[i] = cum[i - 1] + vecDist(pts[i - 1], pts[i])
+    }
+    val total = cum.last().coerceAtLeast(1e-4f)
+    val targetDist = (total * fraction.coerceIn(0f, 1f) + aheadMeters).coerceAtMost(total)
+    for (i in 1 until pts.size) {
+        if (cum[i] >= targetDist) {
+            val segLen = (cum[i] - cum[i - 1]).coerceAtLeast(1e-4f)
+            return lerpVec(pts[i - 1], pts[i], ((targetDist - cum[i - 1]) / segLen).coerceIn(0f, 1f))
+        }
+    }
+    return pts.last()
+}
+
+/**
+ * Builds a right-handed column-major 4x4 transform matrix aligning local +Z along (p1 - p0),
+ * scaled by [scaleZ] along local +Z, positioned at [mid] shifted vertically by [yLift].
+ */
+private fun buildAlignedMatrix(
+    p0: Vec3,
+    p1: Vec3,
+    mid: Vec3,
+    yLift: Float,
+    scaleZ: Float,
+    out: FloatArray
+) {
+    val dx = p1.x - p0.x
+    val dy = p1.y - p0.y
+    val dz = p1.z - p0.z
+    val len = sqrt(dx * dx + dy * dy + dz * dz).coerceAtLeast(1e-4f)
+    val fx = dx / len
+    val fy = dy / len
+    val fz = dz / len
+
+    // r = normalize(cross(worldUp(0,1,0), f))
+    var rx = fz
+    var ry = 0f
+    var rz = -fx
+    var rLen = sqrt(rx * rx + ry * ry + rz * rz)
+    if (rLen < 1e-4f) {
+        rx = 1f; ry = 0f; rz = 0f; rLen = 1f
+    }
+    rx /= rLen; ry /= rLen; rz /= rLen
+
+    // u = cross(f, r)
+    val ux = fy * rz - fz * ry
+    val uy = fz * rx - fx * rz
+    val uz = fx * ry - fy * rx
+
+    out[0] = rx; out[1] = ry; out[2] = rz; out[3] = 0f
+    out[4] = ux; out[5] = uy; out[6] = uz; out[7] = 0f
+    out[8] = fx * scaleZ; out[9] = fy * scaleZ; out[10] = fz * scaleZ; out[11] = 0f
+    out[12] = mid.x; out[13] = mid.y + yLift; out[14] = mid.z; out[15] = 1f
+}
+
+private fun parseNumericSuffix(name: String): Int {
+    val digits = name.substringAfter("_").substringBefore(".").filter { it.isDigit() }
+    return digits.toIntOrNull() ?: 999
 }
 
 @Composable
@@ -303,12 +393,27 @@ fun Indoor3DWalkthroughScene(
     onToggleVoiceMute: () -> Unit,
     onSpeakCurrentStep: () -> Unit,
     onOpenRadarPopup: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    useCompassCameraSync: Boolean = false,
+    onlyWheelchairAccessible: Boolean = false,
+    routeWaypoints: List<Vec3> = emptyList(),
+    onToggleCompassCameraSync: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val currentStep = activeHall.steps.getOrElse(currentStepIndex) { activeHall.steps.first() }
     val buildingColor = buildings.find { it.id == activeHall.buildingId }?.tacticalColor ?: NeonCyan
-    val wingInfo = remember(activeHall) { CampusRepository.getWingRenderInfo(activeHall) }
+
+    val effectivePolyline = remember(routeWaypoints, startHall.graphNodeId, activeHall.graphNodeId, onlyWheelchairAccessible) {
+        if (routeWaypoints.size >= 2) {
+            routeWaypoints
+        } else {
+            CampusRouteGraph.buildFullRoutePolyline(startHall, activeHall, onlyWheelchairAccessible)
+        }
+    }
+
+    var liveUserWorldPos by remember(startHall.graphNodeId, activeHall.graphNodeId) {
+        mutableStateOf(effectivePolyline.firstOrNull() ?: startHall.doorFilamentPos)
+    }
 
     var showOriginPicker by remember { mutableStateOf(false) }
     var showDestinationPicker by remember { mutableStateOf(false) }
@@ -366,7 +471,7 @@ fun Indoor3DWalkthroughScene(
             .fillMaxSize()
             .background(Color(0xFF0B111A))
     ) {
-        // 1. Primary Viewport: Live AR Camera OR Smooth Eye-Level 3D Filament Architectural Walkthrough
+        // 1. Primary Viewport: Live AR Camera OR Unified REAL college_campus.glb Eye-Level Walkthrough!
         if (liveCameraVisible) {
             LiveCameraArPreview(modifier = Modifier.fillMaxSize())
             Canvas(modifier = Modifier.fillMaxSize()) {
@@ -404,19 +509,23 @@ fun Indoor3DWalkthroughScene(
         } else {
             FilamentEyeLevelWalkthroughView(
                 activeHall = activeHall,
-                wingLeftRooms = wingInfo.leftRooms,
-                wingRightRooms = wingInfo.rightRooms,
+                startHall = startHall,
+                halls = halls,
+                routeWaypoints = effectivePolyline,
                 currentStep = currentStep,
                 currentStepIndex = currentStepIndex,
                 stepProgressFraction = stepProgressFraction,
                 isContinuousWalkActive = isContinuousWalkActive,
                 corridorYawOffset = corridorYawOffset,
+                compassAzimuthDeg = compass.azimuthDegrees,
+                useCompassCameraSync = useCompassCameraSync,
                 onUpdateCorridorYaw = onUpdateCorridorYaw,
+                onUserWorldPosUpdated = { liveUserWorldPos = it },
                 modifier = Modifier.fillMaxSize()
             )
         }
 
-        // 2. Top Tactical Header (Mini-Radar + AR Camera Toggle + Voice Controls + Origin Selector Bar)
+        // 2. Top Tactical Header (Real Dijkstra Mini-Radar + AR Toggle + Compass Sync + Voice + Route Selector Bar)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -436,7 +545,9 @@ fun Indoor3DWalkthroughScene(
                     onClick = onOpenRadarPopup,
                     startBuildingId = startBuildingId,
                     currentStepIndex = currentStepIndex,
-                    stepProgressFraction = stepProgressFraction
+                    stepProgressFraction = stepProgressFraction,
+                    routeWaypoints = effectivePolyline,
+                    userWorldPos = liveUserWorldPos
                 )
 
                 Row(
@@ -495,6 +606,25 @@ fun Indoor3DWalkthroughScene(
                     }
 
                     IconButton(
+                        onClick = onToggleCompassCameraSync,
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(if (useCompassCameraSync) NeonEmerald.copy(alpha = 0.28f) else Color.Black.copy(alpha = 0.72f))
+                            .border(
+                                1.dp,
+                                if (useCompassCameraSync) NeonEmerald else NeonCyan.copy(alpha = 0.5f),
+                                CircleShape
+                            )
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Explore,
+                            contentDescription = "ربط البوصلة بالكاميرا",
+                            tint = if (useCompassCameraSync) NeonEmerald else TacticalTextSecondary
+                        )
+                    }
+
+                    IconButton(
                         onClick = onToggleVoiceMute,
                         modifier = Modifier
                             .size(38.dp)
@@ -513,7 +643,7 @@ fun Indoor3DWalkthroughScene(
 
             Spacer(modifier = Modifier.height(6.dp))
 
-            // Interactive Per-Hall Origin -> Destination Route Selector Bar (موقعي الحالي ⇄ الوجهة -> بدء التوجيه)
+            // Interactive Per-Hall Origin -> Destination Route Selector Bar
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = Color.Black.copy(alpha = 0.84f),
@@ -531,7 +661,6 @@ fun Indoor3DWalkthroughScene(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // Current Location Picker Chip
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
@@ -574,7 +703,6 @@ fun Indoor3DWalkthroughScene(
                             )
                         }
 
-                        // Swap Button
                         IconButton(
                             onClick = onSwapStartAndDestination,
                             modifier = Modifier
@@ -591,7 +719,6 @@ fun Indoor3DWalkthroughScene(
                             )
                         }
 
-                        // Destination Picker Chip
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
@@ -637,7 +764,6 @@ fun Indoor3DWalkthroughScene(
 
                     Spacer(modifier = Modifier.height(6.dp))
 
-                    // Route Telemetry + Explicit "بدء التوجيه" Button when route is planned!
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -682,7 +808,7 @@ fun Indoor3DWalkthroughScene(
             }
         }
 
-        // 4. Bottom Step Guidance & Controls Card
+        // 3. Bottom Step Guidance & Controls Card
         Surface(
             shape = RoundedCornerShape(22.dp),
             color = TacticalDeepNavy.copy(alpha = 0.94f),
@@ -836,6 +962,7 @@ fun Indoor3DWalkthroughScene(
                 }
             }
         }
+
         if (showOriginPicker) {
             HallRoutePickerDialog(
                 title = "تحديد موقعي الحالي (نقطة الانطلاق)",
@@ -866,130 +993,111 @@ fun Indoor3DWalkthroughScene(
 @Composable
 private fun FilamentEyeLevelWalkthroughView(
     activeHall: CampusHall,
-    wingLeftRooms: List<String>,
-    wingRightRooms: List<String>,
+    startHall: CampusHall,
+    halls: List<CampusHall>,
+    routeWaypoints: List<Vec3>,
     currentStep: NavigationStep,
     currentStepIndex: Int,
     stepProgressFraction: Float,
     isContinuousWalkActive: Boolean,
     corridorYawOffset: Float,
+    compassAzimuthDeg: Float,
+    useCompassCameraSync: Boolean,
     onUpdateCorridorYaw: (Float) -> Unit,
+    onUserWorldPosUpdated: (Vec3) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var wtHolder by remember { mutableStateOf<WalkthroughFilamentHolder?>(null) }
     var doorPlaques by remember { mutableStateOf<List<ProjectedDoorPlaque>>(emptyList()) }
 
-    val isUpperRoute = activeHall.floorNumber != 0
-    val isCiscoBlueWing = activeHall.buildingId == 1 && isUpperRoute
-    val isC2RedBridge = activeHall.buildingId in 6..7 || activeHall.rawNumber.equals("C2", ignoreCase = true)
-
-    val isLeftTarget = remember(activeHall, wingLeftRooms, wingRightRooms) {
-        val inLeft = wingLeftRooms.any {
-            it.equals(activeHall.rawNumber, ignoreCase = true) ||
-                activeHall.code.contains(it, ignoreCase = true) ||
-                activeHall.officialName.contains(it, ignoreCase = true)
-        }
-        val inRight = wingRightRooms.any {
-            it.equals(activeHall.rawNumber, ignoreCase = true) ||
-                activeHall.code.contains(it, ignoreCase = true) ||
-                activeHall.officialName.contains(it, ignoreCase = true)
-        }
-        when {
-            inLeft -> true
-            inRight -> false
-            else -> (activeHall.rawNumber.filter { it.isDigit() }.toIntOrNull() ?: activeHall.buildingId) % 2 == 1
-        }
-    }
-    val targetSide = if (isLeftTarget) -1f else 1f
-    val cleanTargetPlaqueTitle = remember(activeHall) { formatCleanDoorTitle(activeHall) }
-
-    // Real verified neighbouring room labels for non-target side doors (never duplicates target, never fake 1202/1203)
-    val verifiedSideLabels = remember(activeHall, wingLeftRooms, wingRightRooms, isUpperRoute, targetSide) {
-        val slabY = if (isUpperRoute) 4.20f else 0.0f
-        val z1 = if (isUpperRoute) -25.0f else -5.0f
-        val z2 = if (isUpperRoute) -31.0f else -11.0f
-        val leftCandidates = wingLeftRooms.filterNot {
-            it.equals(activeHall.rawNumber, ignoreCase = true) ||
-                it.equals(activeHall.officialName, ignoreCase = true) ||
-                cleanTargetPlaqueTitle.contains(it, ignoreCase = true)
-        }
-        val rightCandidates = wingRightRooms.filterNot {
-            it.equals(activeHall.rawNumber, ignoreCase = true) ||
-                it.equals(activeHall.officialName, ignoreCase = true) ||
-                cleanTargetPlaqueTitle.contains(it, ignoreCase = true)
-        }
-        buildList {
-            leftCandidates.getOrNull(0)?.let { add(Triple("L1", it, floatArrayOf(-1.58f, slabY + 2.46f, z1))) }
-            rightCandidates.getOrNull(0)?.let { add(Triple("R1", it, floatArrayOf(1.58f, slabY + 2.46f, z1))) }
-            leftCandidates.getOrNull(1)?.let { add(Triple("L2", it, floatArrayOf(-1.58f, slabY + 2.46f, z2))) }
-            rightCandidates.getOrNull(1)?.let { add(Triple("R2", it, floatArrayOf(1.58f, slabY + 2.46f, z2))) }
-        }
-    }
-
-    // Dynamically toggle Ground vs Upper hallway, Cisco Blue vs Cream walls, C2 Red Bridge, and Single Target Door Frame!
-    LaunchedEffect(wtHolder, isUpperRoute, isCiscoBlueWing, isC2RedBridge, targetSide) {
+    // Update true 3D glowing Dijkstra path segments, directional chevrons & emerald target beacon ring in college_campus.glb!
+    LaunchedEffect(wtHolder, routeWaypoints, activeHall.rawNumber) {
         val h = wtHolder ?: return@LaunchedEffect
         if (h.isDestroyed) return@LaunchedEffect
 
-        fun setNodeVisible(nodeName: String, visible: Boolean) {
-            val ents = h.nodeEntities[nodeName] ?: return
-            if (ents.isEmpty()) return
-            if (visible) h.scene.addEntities(ents) else h.scene.removeEntities(ents)
-        }
+        // Hide all pooled nav markers first
+        for (m in h.segMarkers) if (m.renderableEntities.isNotEmpty()) h.scene.removeEntities(m.renderableEntities)
+        for (m in h.chevMarkers) if (m.renderableEntities.isNotEmpty()) h.scene.removeEntities(m.renderableEntities)
+        h.targetMarker?.let { if (it.renderableEntities.isNotEmpty()) h.scene.removeEntities(it.renderableEntities) }
 
-        setNodeVisible("Walk_Outdoor_Approach", true)
-        setNodeVisible("Walk_Ground_Struct", !isUpperRoute)
-        setNodeVisible("Walk_Ground_Walls", !isUpperRoute)
+        val tm = h.engine.transformManager
+        val mat4 = FloatArray(16)
+        tm.openLocalTransformTransaction()
 
-        setNodeVisible("Walk_Upper_Stairs_Bridge", isUpperRoute)
-        setNodeVisible("Walk_Bridge_C2_RedTile", isUpperRoute && isC2RedBridge)
-        setNodeVisible("Walk_Upper_Struct", isUpperRoute)
-        setNodeVisible("Walk_Upper_Walls_Cream", isUpperRoute && !isCiscoBlueWing)
-        setNodeVisible("Walk_Upper_Walls_CiscoBlue", isUpperRoute && isCiscoBlueWing)
+        var segUsed = 0
+        var chevUsed = 0
+        for (i in 0 until routeWaypoints.size - 1) {
+            val p0 = routeWaypoints[i]
+            val p1 = routeWaypoints[i + 1]
+            val len = vecDist(p0, p1)
+            if (len < 0.08f) continue
 
-        setNodeVisible("Walk_Path_Ground_Left", !isUpperRoute && targetSide < 0f)
-        setNodeVisible("Walk_Path_Ground_Right", !isUpperRoute && targetSide > 0f)
-        setNodeVisible("Walk_Path_Upper_Left", isUpperRoute && targetSide < 0f)
-        setNodeVisible("Walk_Path_Upper_Right", isUpperRoute && targetSide > 0f)
-
-        // Position the SINGLE glowing green target door frame onto ONLY the destination door!
-        if (h.targetFrameRootEntity != 0) {
-            val tm = h.engine.transformManager
-            val tInst = tm.getInstance(h.targetFrameRootEntity)
-            if (tInst != 0) {
-                val tx = targetSide * 1.66f
-                val ty = if (isUpperRoute) 4.20f else 0.0f
-                val tz = if (isUpperRoute) -37.0f else -17.0f
-                val transM = FloatArray(16)
-                val finalM = FloatArray(16)
-                Matrix.setIdentityM(transM, 0)
-                Matrix.translateM(transM, 0, tx, ty, tz)
-                Matrix.multiplyMM(finalM, 0, transM, 0, h.targetFrameBaseTransform, 0)
-                tm.setTransform(tInst, finalM)
+            if (segUsed < h.segMarkers.size) {
+                val seg = h.segMarkers[segUsed++]
+                val tInst = tm.getInstance(seg.transformEntity)
+                if (tInst != 0) {
+                    val mid = lerpVec(p0, p1, 0.5f)
+                    buildAlignedMatrix(p0, p1, mid, yLift = 0.09f, scaleZ = len, out = mat4)
+                    tm.setTransform(tInst, mat4)
+                }
+                if (seg.renderableEntities.isNotEmpty()) h.scene.addEntities(seg.renderableEntities)
             }
-            setNodeVisible("Target_Door_Glow_Frame", true)
+
+            val nChevs = (len / 4.2f).toInt().coerceAtLeast(if (len > 2.2f) 1 else 0)
+            for (k in 1..nChevs) {
+                if (chevUsed >= h.chevMarkers.size) break
+                val t = k.toFloat() / (nChevs + 1).toFloat()
+                val chevPos = lerpVec(p0, p1, t)
+                val chev = h.chevMarkers[chevUsed++]
+                val tInst = tm.getInstance(chev.transformEntity)
+                if (tInst != 0) {
+                    buildAlignedMatrix(p0, p1, chevPos, yLift = 0.16f, scaleZ = 1.0f, out = mat4)
+                    tm.setTransform(tInst, mat4)
+                }
+                if (chev.renderableEntities.isNotEmpty()) h.scene.addEntities(chev.renderableEntities)
+            }
         }
+
+        // Place glowing emerald ring beacon at the EXACT destination door inside college_campus.glb!
+        h.targetMarker?.let { tgt ->
+            val tInst = tm.getInstance(tgt.transformEntity)
+            if (tInst != 0) {
+                val dPos = activeHall.doorFilamentPos
+                Matrix.setIdentityM(mat4, 0)
+                Matrix.translateM(mat4, 0, dPos.x, dPos.y + 0.04f, dPos.z)
+                tm.setTransform(tInst, mat4)
+            }
+            if (tgt.renderableEntities.isNotEmpty()) h.scene.addEntities(tgt.renderableEntities)
+        }
+
+        tm.commitLocalTransformTransaction()
     }
 
     val latestStep by rememberUpdatedState(currentStep)
     val latestStepIndex by rememberUpdatedState(currentStepIndex)
     val latestHall by rememberUpdatedState(activeHall)
+    val latestStartHall by rememberUpdatedState(startHall)
+    val latestAllHalls by rememberUpdatedState(halls)
+    val latestPolyline by rememberUpdatedState(routeWaypoints)
     val latestProgress by rememberUpdatedState(stepProgressFraction)
     val latestWalking by rememberUpdatedState(isContinuousWalkActive)
     val latestYawOffset by rememberUpdatedState(corridorYawOffset)
-    val latestIsUpper by rememberUpdatedState(isUpperRoute)
-    val latestTargetSide by rememberUpdatedState(targetSide)
-    val latestCleanTitle by rememberUpdatedState(cleanTargetPlaqueTitle)
-    val latestSideLabels by rememberUpdatedState(verifiedSideLabels)
+    val latestCompassAzimuth by rememberUpdatedState(compassAzimuthDeg)
+    val latestCompassSync by rememberUpdatedState(useCompassCameraSync)
+    val latestOnUserPos by rememberUpdatedState(onUserWorldPosUpdated)
 
-    // Smooth 60fps First-Person Eye-Level Camera (Y = 1.65m above slab, X = 0 centerline, lerp + quaternion slerp!)
+    // Smooth 60fps True 3D First-Person Eye-Level Camera inside REAL roofless college_campus.glb!
     DisposableEffect(Unit) {
         var isActive = true
-        var curCamX = 0f
-        var curCamZ = 10.5f
-        var curCamY = 1.65f
-        var lastHallCode = ""
+        var curX = 0f
+        var curY = 0f
+        var curZ = 0f
+        var lastRouteKey = ""
         var walkBobPhase = 0f
+        var showingFloor1 = true
+        var lastReportedX = Float.NaN
+        var lastReportedZ = Float.NaN
+        var lastReportedMs = 0L
 
         val qCurrent = FloatArray(4).also { eulerToQuaternion(0f, 0f, it) }
         val qTarget = FloatArray(4)
@@ -1017,103 +1125,113 @@ private fun FilamentEyeLevelWalkthroughView(
                         val step = latestStep
                         val stepIdx = latestStepIndex
                         val hall = latestHall
+                        val startH = latestStartHall
+                        val poly = latestPolyline
                         val p = latestProgress.coerceIn(0f, 1f)
-                        val upper = latestIsUpper
-                        val side = latestTargetSide
                         val totalSteps = hall.steps.size.coerceAtLeast(1)
-                        val hasBridgeStep = hall.steps.any { it.landmarkIconType == "BRIDGE" }
 
-                        val desiredZ: Float
-                        var desiredYaw = 0f
-                        var desiredPitch = 0f
+                        val desiredFloorPos: Vec3
+                        val lookAtTarget: Vec3
 
-                        if (!upper) {
-                            if (step.stage == StepStage.ARRIVAL) {
-                                desiredZ = -14.2f
-                                desiredYaw = if (side < 0f) 29f else -29f
-                                desiredPitch = 2.5f
-                            } else {
-                                // Scale longitudinal progress smoothly across ALL non-arrival steps in multi-building routes
-                                val navCount = (totalSteps - 1).coerceAtLeast(1)
-                                val overallT = ((stepIdx + p) / navCount.toFloat()).coerceIn(0f, 1f)
-                                desiredZ = 10.5f + (-14.2f - 10.5f) * overallT
-                            }
+                        if (step.stage == StepStage.ARRIVAL) {
+                            val doorPos = hall.doorFilamentPos
+                            // Stand 2.3m inside the corridor facing the destination door!
+                            desiredFloorPos = Vec3(
+                                x = doorPos.x + hall.doorNormalX * 2.3f,
+                                y = doorPos.y,
+                                z = doorPos.z + hall.doorNormalZ * 2.3f
+                            )
+                            lookAtTarget = Vec3(doorPos.x, doorPos.y + 1.60f, doorPos.z)
+                        } else if (step.waypoints.size >= 2) {
+                            desiredFloorPos = samplePolylineAtFraction(step.waypoints, p)
+                            val la = samplePolylineLookAhead(step.waypoints, p, 2.8f)
+                            lookAtTarget = Vec3(la.x, la.y + 1.65f, la.z)
                         } else {
-                            when {
-                                step.stage == StepStage.ARRIVAL -> {
-                                    desiredZ = -34.2f
-                                    desiredYaw = if (side < 0f) 29f else -29f
-                                    desiredPitch = 2.5f
-                                }
-                                step.stage == StepStage.EXTERIOR -> {
-                                    val extIndices = hall.steps.mapIndexedNotNull { i, s -> if (s.stage == StepStage.EXTERIOR) i else null }
-                                    val extPos = extIndices.indexOf(stepIdx).coerceAtLeast(0)
-                                    val extTotal = extIndices.size.coerceAtLeast(1)
-                                    val extT = ((extPos + p) / extTotal.toFloat()).coerceIn(0f, 1f)
-                                    desiredZ = 10.5f + (-0.2f - 10.5f) * extT
-                                }
-                                step.stage == StepStage.VERTICAL -> {
-                                    desiredZ = -0.8f + (-8.8f - (-0.8f)) * p
-                                    desiredPitch = if (p < 0.85f) 15f else 4f
-                                }
-                                step.landmarkIconType == "BRIDGE" -> {
-                                    desiredZ = -9.4f + (-19.8f - (-9.4f)) * p
-                                }
-                                else -> {
-                                    val zStart = if (hasBridgeStep) -20.8f else -10.0f
-                                    desiredZ = zStart + (-33.2f - zStart) * p
-                                }
+                            val overallT = ((stepIdx + p) / totalSteps.toFloat()).coerceIn(0f, 1f)
+                            desiredFloorPos = samplePolylineAtFraction(poly, overallT)
+                            val la = samplePolylineLookAhead(poly, overallT, 2.8f)
+                            lookAtTarget = Vec3(la.x, la.y + 1.65f, la.z)
+                        }
+
+                        val routeKey = "${startH.rawNumber}->${hall.rawNumber}"
+                        if (routeKey != lastRouteKey) {
+                            lastRouteKey = routeKey
+                            curX = desiredFloorPos.x
+                            curY = desiredFloorPos.y
+                            curZ = desiredFloorPos.z
+                            val dx0 = lookAtTarget.x - curX
+                            val dz0 = lookAtTarget.z - curZ
+                            val yaw0 = Math.toDegrees(atan2((-dx0).toDouble(), (-dz0).toDouble())).toFloat()
+                            eulerToQuaternion(yaw0, 0f, qCurrent)
+                        }
+
+                        val prevX = curX
+                        val prevZ = curZ
+                        val posLerp = 0.095f
+                        curX += (desiredFloorPos.x - curX) * posLerp
+                        curY += (desiredFloorPos.y - curY) * 0.14f
+                        curZ += (desiredFloorPos.z - curZ) * posLerp
+
+                        // Toggle Floor1 cleanly: roofless bright Ground Floor when on ground (<1.6m), both floors when climbing/upper!
+                        val shouldShowFloor1 = curY >= 1.60f || desiredFloorPos.y >= 1.60f
+                        if (shouldShowFloor1 != showingFloor1) {
+                            showingFloor1 = shouldShowFloor1
+                            if (h.floor1Entities.isNotEmpty()) {
+                                if (shouldShowFloor1) h.scene.addEntities(h.floor1Entities)
+                                else h.scene.removeEntities(h.floor1Entities)
                             }
                         }
 
-                        // Reset smoothly at exterior start only when user picks a completely new destination hall
-                        if (hall.code != lastHallCode) {
-                            lastHallCode = hall.code
-                            curCamX = 0f
-                            curCamZ = desiredZ
-                            curCamY = slabHeightAtZ(curCamZ, upper) + 1.65f
-                            eulerToQuaternion(desiredYaw, desiredPitch, qCurrent)
+                        val nowMs = frameTimeNanos / 1_000_000L
+                        if (nowMs - lastReportedMs > 180L ||
+                            !lastReportedX.isFinite() ||
+                            hypot((curX - lastReportedX).toDouble(), (curZ - lastReportedZ).toDouble()) > 0.35
+                        ) {
+                            lastReportedMs = nowMs
+                            lastReportedX = curX
+                            lastReportedZ = curZ
+                            latestOnUserPos(Vec3(curX, curY, curZ))
                         }
 
-                        // Smooth position lerp along X = 0 centerline, locked at Y = 1.65m above current floor/stair slab!
-                        val posLerp = 0.085f
-                        val prevZ = curCamZ
-                        curCamX += (0f - curCamX) * posLerp
-                        curCamZ += (desiredZ - curCamZ) * posLerp
-                        val exactEyeY = slabHeightAtZ(curCamZ, upper) + 1.65f
-                        curCamY += (exactEyeY - curCamY) * 0.22f
-
-                        // Gentle realistic walking head-bob ONLY while actively advancing steps
-                        val zSpeed = abs(curCamZ - prevZ)
-                        val bobOffset = if (latestWalking || zSpeed > 0.015f) {
+                        // Subtle walking head-bob only while advancing
+                        val speed = hypot((curX - prevX).toDouble(), (curZ - prevZ).toDouble()).toFloat()
+                        val bobOffset = if (latestWalking || speed > 0.015f) {
                             walkBobPhase = (walkBobPhase + 0.17f) % (2f * Math.PI.toFloat())
                             sin(walkBobPhase) * 0.032f
                         } else {
                             0f
                         }
 
-                        // Clamp user horizontal drag look-around strictly to ±20° so camera NEVER clips through 1.8m side walls
-                        val clampedUserYaw = (-latestYawOffset * 0.35f).coerceIn(-20f, 20f)
-                        eulerToQuaternion(desiredYaw + clampedUserYaw, desiredPitch, qTarget)
-                        slerpQuaternion(qCurrent, qTarget, 0.11f, qNext)
-                        qCurrent[0] = qNext[0]
-                        qCurrent[1] = qNext[1]
-                        qCurrent[2] = qNext[2]
-                        qCurrent[3] = qNext[3]
+                        val eyeX = curX
+                        val eyeY = curY + CampusRouteGraph.EYE_HEIGHT_METERS + bobOffset
+                        val eyeZ = curZ
+
+                        val ldx = lookAtTarget.x - eyeX
+                        val ldy = lookAtTarget.y - eyeY
+                        val ldz = lookAtTarget.z - eyeZ
+                        val horizDist = hypot(ldx.toDouble(), ldz.toDouble()).toFloat().coerceAtLeast(0.05f)
+                        val pathYawDeg = Math.toDegrees(atan2((-ldx).toDouble(), (-ldz).toDouble())).toFloat()
+                        val pathPitchDeg = Math.toDegrees(atan2(ldy.toDouble(), horizDist.toDouble())).toFloat().coerceIn(-25f, 25f)
+
+                        val desiredYaw = if (latestCompassSync) {
+                            -latestCompassAzimuth
+                        } else {
+                            pathYawDeg + (-latestYawOffset * 0.65f).coerceIn(-70f, 70f)
+                        }
+                        eulerToQuaternion(desiredYaw, pathPitchDeg, qTarget)
+                        slerpQuaternion(qCurrent, qTarget, 0.12f, qNext)
+                        System.arraycopy(qNext, 0, qCurrent, 0, 4)
                         quaternionForward(qCurrent, fwd)
 
-                        val eyeX = curCamX.toDouble()
-                        val eyeY = (curCamY + bobOffset).toDouble()
-                        val eyeZ = curCamZ.toDouble()
                         val aspect = sw.toDouble() / sh.toDouble()
-                        h.camera.setProjection(58.0, aspect, 0.12, 200.0, Camera.Fov.VERTICAL)
+                        h.camera.setProjection(58.0, aspect, 0.15, 220.0, Camera.Fov.VERTICAL)
                         h.camera.lookAt(
-                            eyeX,
-                            eyeY,
-                            eyeZ,
-                            eyeX + fwd[0].toDouble(),
-                            eyeY + fwd[1].toDouble(),
-                            eyeZ + fwd[2].toDouble(),
+                            eyeX.toDouble(),
+                            eyeY.toDouble(),
+                            eyeZ.toDouble(),
+                            (eyeX + fwd[0]).toDouble(),
+                            (eyeY + fwd[1]).toDouble(),
+                            (eyeZ + fwd[2]).toDouble(),
                             0.0,
                             1.0,
                             0.0
@@ -1124,7 +1242,7 @@ private fun FilamentEyeLevelWalkthroughView(
                             h.renderer.endFrame()
                         }
 
-                        // Project the SINGLE Target Door Plaque + Verified Neighbour Door Plaques via worldToScreen!
+                        // Project EXACT eye-level Door Labels (floorY + 1.70m beside each real door!) from campus_ground_truth.json!
                         h.camera.getViewMatrix(viewMat)
                         h.camera.getProjectionMatrix(projMat)
                         for (i in 0..15) {
@@ -1133,65 +1251,50 @@ private fun FilamentEyeLevelWalkthroughView(
                         }
                         Matrix.multiplyMM(vpMat, 0, projF, 0, viewF, 0)
 
-                        val nextPlaques = ArrayList<ProjectedDoorPlaque>(5)
-                        val targetSlabY = if (upper) 4.20f else 0.0f
-                        val targetDoorZ = if (upper) -37.0f else -17.0f
+                        val candidates = ArrayList<Pair<Float, ProjectedDoorPlaque>>(8)
+                        for (candidate in latestAllHalls) {
+                            // Only show plaques on the active floor band!
+                            if (abs(candidate.worldZ - curY) > 1.45f) continue
+                            val isTarget = candidate.rawNumber == hall.rawNumber
+                            val lx = candidate.labelFilamentX
+                            val ly = candidate.labelFilamentY // EXACT floorY + 1.70f eye level!
+                            val lz = candidate.labelFilamentZ
+                            val vx = lx - eyeX
+                            val vy = ly - eyeY
+                            val vz = lz - eyeZ
+                            val dist = sqrt(vx * vx + vy * vy + vz * vz)
+                            val maxD = if (isTarget) 24.0f else 14.0f
+                            val minD = if (isTarget) 0.7f else 0.9f
+                            if (dist < minD || dist > maxD) continue
+                            // Skip far non-target buildings unless close to doorway
+                            if (!isTarget && candidate.buildingId != hall.buildingId && dist > 9.5f) continue
 
-                        // 1) Single Target Door Plaque (only when within 22m of target door so it doesn't float through outer walls)
-                        if (abs(curCamZ - targetDoorZ) < 20.5f) {
-                            worldPt[0] = side * 1.54f
-                            worldPt[1] = targetSlabY + 2.48f
-                            worldPt[2] = targetDoorZ
+                            val dot = (vx * fwd[0] + vy * fwd[1] + vz * fwd[2]) / dist.coerceAtLeast(1e-4f)
+                            if (dot < (if (isTarget) 0.18f else 0.35f)) continue
+
+                            worldPt[0] = lx
+                            worldPt[1] = ly
+                            worldPt[2] = lz
                             worldPt[3] = 1f
                             Matrix.multiplyMV(clipPt, 0, vpMat, 0, worldPt, 0)
                             val cw = clipPt[3]
                             if (cw > 0.25f) {
                                 val sx = ((clipPt[0] / cw) * 0.5f + 0.5f) * sw
                                 val sy = (1f - ((clipPt[1] / cw) * 0.5f + 0.5f)) * sh
-                                if (sx in 20f..(sw - 20f) && sy in 60f..(sh - 160f)) {
-                                    nextPlaques.add(
-                                        ProjectedDoorPlaque(
-                                            key = "TARGET",
-                                            title = latestCleanTitle,
+                                if (sx in 28f..(sw - 28f) && sy in 70f..(sh - 170f)) {
+                                    candidates.add(
+                                        (if (isTarget) -1000f else dist) to ProjectedDoorPlaque(
+                                            key = candidate.rawNumber,
+                                            title = formatCleanDoorTitle(candidate),
                                             screenPos = Offset(sx, sy),
-                                            isTarget = true
+                                            isTarget = isTarget
                                         )
                                     )
                                 }
                             }
                         }
 
-                        // 2) Verified Wing Side-Door Plaques (only when inside hallway within 10m of that door)
-                        val inHallwayZone = if (upper) curCamZ < -19.5f else curCamZ < -0.2f
-                        if (inHallwayZone) {
-                            for ((key, label, pt3) in latestSideLabels) {
-                                val distZ = abs(curCamZ - pt3[2])
-                                if (distZ in 1.4f..10.5f) {
-                                    worldPt[0] = pt3[0]
-                                    worldPt[1] = pt3[1]
-                                    worldPt[2] = pt3[2]
-                                    worldPt[3] = 1f
-                                    Matrix.multiplyMV(clipPt, 0, vpMat, 0, worldPt, 0)
-                                    val cw = clipPt[3]
-                                    if (cw > 0.35f) {
-                                        val sx = ((clipPt[0] / cw) * 0.5f + 0.5f) * sw
-                                        val sy = (1f - ((clipPt[1] / cw) * 0.5f + 0.5f)) * sh
-                                        if (sx in 30f..(sw - 30f) && sy in 70f..(sh - 180f)) {
-                                            nextPlaques.add(
-                                                ProjectedDoorPlaque(
-                                                    key = key,
-                                                    title = label,
-                                                    screenPos = Offset(sx, sy),
-                                                    isTarget = false
-                                                )
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        doorPlaques = nextPlaques
+                        doorPlaques = candidates.sortedBy { it.first }.take(6).map { it.second }
                     }
                 }
                 choreographer.postFrameCallback(this)
@@ -1209,7 +1312,8 @@ private fun FilamentEyeLevelWalkthroughView(
                 runCatching { h.uiHelper.detach() }
                 runCatching { h.resourceLoader.asyncCancelLoad() }
                 runCatching { h.resourceLoader.destroy() }
-                runCatching { h.assetLoader.destroyAsset(h.asset) }
+                runCatching { h.assetLoader.destroyAsset(h.campusAsset) }
+                runCatching { h.navAsset?.let { h.assetLoader.destroyAsset(it) } }
                 runCatching { h.assetLoader.destroy() }
                 runCatching { h.materialProvider.destroyMaterials() }
                 runCatching { h.materialProvider.destroy() }
@@ -1253,19 +1357,20 @@ private fun FilamentEyeLevelWalkthroughView(
                     view.camera = camera
                     view.ambientOcclusionOptions = View.AmbientOcclusionOptions().apply {
                         enabled = true
-                        intensity = 1.1f
-                        radius = 0.32f
+                        intensity = 1.0f
+                        radius = 0.35f
                     }
 
+                    // Bright outdoor skybox since both Ground & Upper floors are ROOFLESS!
                     val skybox = Skybox.Builder()
-                        .color(0.055f, 0.086f, 0.133f, 1.0f)
+                        .color(0.42f, 0.62f, 0.85f, 1.0f)
                         .build(engine)
                     scene.skybox = skybox
 
                     val shIrradiance = floatArrayOf(
-                        0.88f, 0.87f, 0.85f,
-                        0.12f, 0.14f, 0.16f,
-                        0.06f, 0.05f, 0.04f,
+                        0.96f, 0.95f, 0.92f,
+                        0.15f, 0.17f, 0.20f,
+                        0.08f, 0.07f, 0.06f,
                         0.02f, 0.02f, 0.02f,
                         0.00f, 0.00f, 0.00f,
                         0.00f, 0.00f, 0.00f,
@@ -1275,15 +1380,15 @@ private fun FilamentEyeLevelWalkthroughView(
                     )
                     val indirectLight = IndirectLight.Builder()
                         .irradiance(3, shIrradiance)
-                        .intensity(30_000f)
+                        .intensity(34_000f)
                         .build(engine)
                     scene.indirectLight = indirectLight
 
                     val sunEntity = EntityManager.get().create()
                     LightManager.Builder(LightManager.Type.DIRECTIONAL)
-                        .color(1.0f, 0.97f, 0.92f)
-                        .intensity(68_000f)
-                        .direction(-0.35f, -0.85f, -0.40f)
+                        .color(1.0f, 0.97f, 0.91f)
+                        .intensity(78_000f)
+                        .direction(-0.42f, -0.84f, -0.34f)
                         .castShadows(false)
                         .build(engine, sunEntity)
                     scene.addEntity(sunEntity)
@@ -1292,66 +1397,76 @@ private fun FilamentEyeLevelWalkthroughView(
                     val assetLoader = AssetLoader(engine, materialProvider, EntityManager.get())
                     val resourceLoader = ResourceLoader(engine)
 
-                    val glbBytes = ctx.assets.open("walkthrough_corridor.glb").use { it.readBytes() }
-                    val asset = assetLoader.createAsset(ByteBuffer.wrap(glbBytes))
-                        ?: throw IllegalStateException("Could not parse walkthrough_corridor.glb")
-
-                    resourceLoader.loadResources(asset)
-                    asset.releaseSourceData()
+                    // 1) Load the REAL FULL CAMPUS MODEL (college_campus.glb) at exact 1:1 metric scale!
+                    val campusBytes = ctx.assets.open("college_campus.glb").use { it.readBytes() }
+                    val campusAsset = assetLoader.createAsset(ByteBuffer.wrap(campusBytes))
+                        ?: throw IllegalStateException("Could not parse college_campus.glb")
+                    resourceLoader.loadResources(campusAsset)
+                    campusAsset.releaseSourceData()
+                    scene.addEntities(campusAsset.entities)
 
                     val tm = engine.transformManager
                     val rm = engine.renderableManager
 
-                    val knownNodes = listOf(
-                        "Walk_Outdoor_Approach",
-                        "Walk_Ground_Struct",
-                        "Walk_Ground_Walls",
-                        "Walk_Upper_Stairs_Bridge",
-                        "Walk_Bridge_C2_RedTile",
-                        "Walk_Upper_Struct",
-                        "Walk_Upper_Walls_Cream",
-                        "Walk_Upper_Walls_CiscoBlue",
-                        "Target_Door_Glow_Frame",
-                        "Walk_Path_Ground_Left",
-                        "Walk_Path_Ground_Right",
-                        "Walk_Path_Upper_Left",
-                        "Walk_Path_Upper_Right"
-                    )
-                    val grouped = HashMap<String, ArrayList<Int>>()
-                    for (kn in knownNodes) grouped[kn] = ArrayList()
+                    // Identity root transform = exact 1:1 meter coordinates matching campus_ground_truth.json!
+                    val rootInst = tm.getInstance(campusAsset.root)
+                    val identityM = FloatArray(16)
+                    Matrix.setIdentityM(identityM, 0)
+                    tm.openLocalTransformTransaction()
+                    if (rootInst != 0) tm.setTransform(rootInst, identityM)
+                    tm.commitLocalTransformTransaction()
 
-                    for (ent in asset.entities) {
+                    val floor0List = ArrayList<Int>()
+                    val floor1List = ArrayList<Int>()
+                    for (ent in campusAsset.entities) {
                         if (!rm.hasComponent(ent)) continue
+                        var isFloor1 = false
                         var curEnt = ent
                         var guard = 0
-                        while (curEnt != 0 && guard < 10) {
-                            val nm = asset.getName(curEnt)
-                            if (!nm.isNullOrEmpty()) {
-                                val matched = knownNodes.firstOrNull {
-                                    nm.equals(it, ignoreCase = true) || nm.startsWith("${it}_", ignoreCase = true)
-                                }
-                                if (matched != null) {
-                                    grouped[matched]?.add(ent)
-                                    break
-                                }
+                        while (curEnt != 0 && guard < 12) {
+                            val nm = campusAsset.getName(curEnt)
+                            if (!nm.isNullOrEmpty() && nm.endsWith("_Floor1", ignoreCase = true)) {
+                                isFloor1 = true
+                                break
                             }
-                            val curInst = tm.getInstance(curEnt)
-                            if (curInst == 0) break
-                            curEnt = tm.getParent(curInst)
+                            val ci = tm.getInstance(curEnt)
+                            if (ci == 0) break
+                            curEnt = tm.getParent(ci)
                             guard++
                         }
+                        if (isFloor1) floor1List.add(ent) else floor0List.add(ent)
                     }
 
-                    val targetRoot = asset.getFirstEntityByName("Target_Door_Glow_Frame")
-                    val targetBaseM = FloatArray(16)
-                    Matrix.setIdentityM(targetBaseM, 0)
-                    if (targetRoot != 0) {
-                        val ti = tm.getInstance(targetRoot)
-                        if (ti != 0) tm.getTransform(ti, targetBaseM)
-                    }
+                    // 2) Load pooled glowing 3D route markers (nav_markers.glb)
+                    val navAsset = runCatching {
+                        val navBytes = ctx.assets.open("nav_markers.glb").use { it.readBytes() }
+                        assetLoader.createAsset(ByteBuffer.wrap(navBytes))?.also { na ->
+                            resourceLoader.loadResources(na)
+                            na.releaseSourceData()
+                        }
+                    }.getOrNull()
 
-                    val nodeMap = grouped.mapValues { it.value.toIntArray() }
-                    nodeMap["Walk_Outdoor_Approach"]?.let { if (it.isNotEmpty()) scene.addEntities(it) }
+                    val segList = ArrayList<NavMarkerHandle>()
+                    val chevList = ArrayList<NavMarkerHandle>()
+                    var targetHandle: NavMarkerHandle? = null
+
+                    if (navAsset != null) {
+                        for (ent in navAsset.entities) {
+                            val nm = navAsset.getName(ent) ?: continue
+                            val renderables = if (rm.hasComponent(ent)) intArrayOf(ent) else IntArray(0)
+                            if (renderables.isEmpty()) continue
+                            when {
+                                nm.startsWith("NavSeg_", ignoreCase = true) ->
+                                    segList.add(NavMarkerHandle(nm, ent, renderables))
+                                nm.startsWith("NavChev_", ignoreCase = true) ->
+                                    chevList.add(NavMarkerHandle(nm, ent, renderables))
+                                nm.startsWith("Nav_Target_Ring", ignoreCase = true) ->
+                                    targetHandle = NavMarkerHandle(nm, ent, renderables)
+                            }
+                        }
+                        segList.sortBy { parseNumericSuffix(it.name) }
+                        chevList.sortBy { parseNumericSuffix(it.name) }
+                    }
 
                     val uiHelper = UiHelper(UiHelper.ContextErrorPolicy.DONT_CHECK)
                     val created = WalkthroughFilamentHolder(
@@ -1369,10 +1484,13 @@ private fun FilamentEyeLevelWalkthroughView(
                         materialProvider = materialProvider,
                         assetLoader = assetLoader,
                         resourceLoader = resourceLoader,
-                        asset = asset,
-                        nodeEntities = nodeMap,
-                        targetFrameRootEntity = targetRoot,
-                        targetFrameBaseTransform = targetBaseM
+                        campusAsset = campusAsset,
+                        navAsset = navAsset,
+                        floor0Entities = floor0List.toIntArray(),
+                        floor1Entities = floor1List.toIntArray(),
+                        segMarkers = segList,
+                        chevMarkers = chevList,
+                        targetMarker = targetHandle
                     )
 
                     uiHelper.renderCallback = object : UiHelper.RendererCallback {
@@ -1404,7 +1522,7 @@ private fun FilamentEyeLevelWalkthroughView(
             }
         )
 
-        // Projected 3D Door Plaques (ONE clean glowing green plaque on Target Door + real verified wing labels on neighbour doors)
+        // Projected EXACT Eye-Level (floorY + 1.70m) Door Plaques beside REAL 3D Doors!
         doorPlaques.forEach { plaque ->
             if (plaque.isTarget) {
                 Surface(

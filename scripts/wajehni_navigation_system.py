@@ -342,8 +342,8 @@ class WAJEHNI_OT_IsolateFloor(bpy.types.Operator):
                 obj.hide_viewport = (self.floor_mode == "F1")
             elif obj.name.endswith("_Floor1"):
                 obj.hide_viewport = (self.floor_mode == "F0")
-        for cname, hide_flag in [("Room_Labels_Floor0", self.floor_mode == "F1"),
-                                 ("Room_Labels_Floor1", self.floor_mode == "F0")]:
+        for cname, hide_flag in [("Room_Labels_Editor_F0", self.floor_mode == "F1"),
+                                 ("Room_Labels_Editor_F1", self.floor_mode == "F0")]:
             if cname in bpy.data.collections:
                 bpy.data.collections[cname].hide_viewport = hide_flag
         return {'FINISHED'}

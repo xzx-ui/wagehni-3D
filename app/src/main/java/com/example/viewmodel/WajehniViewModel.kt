@@ -48,6 +48,7 @@ data class WajehniUiState(
     val corridorYawOffset: Float = 0f,
     val isArCameraMode: Boolean = false,
     val isSplitArView: Boolean = true,
+    val useCompassCameraSync: Boolean = false,
     val arWalkedMetersInStep: Float = 0f,
     val isAerialDropActive: Boolean = false,
     val aerialAltitudeMeters: Int = 280,
@@ -166,10 +167,26 @@ class WajehniViewModel : ViewModel() {
         _uiState.update { it.copy(isSplitArView = !it.isSplitArView) }
     }
 
-    fun onVisualInertialStep(deltaMeters: Float) {
+    fun toggleCompassCameraSync() {
+        _uiState.update { it.copy(useCompassCameraSync = !it.useCompassCameraSync) }
+    }
+
+    fun onVisualInertialStep(deltaMeters: Float, userAzimuthDeg: Float? = null) {
         if (deltaMeters <= 0f) return
         val state = _uiState.value
         val step = state.activeHall.steps.getOrNull(state.currentStepIndex) ?: return
+        // When hardware compass is active & step has 3D waypoints, only advance when facing within ±80° of travel bearing
+        if (userAzimuthDeg != null && step.waypoints.size >= 2) {
+            val a = step.waypoints.first()
+            val b = step.waypoints.last()
+            val dx = b.x - a.x
+            val dz = b.z - a.z
+            if (dx * dx + dz * dz > 0.25f) {
+                val targetBearing = ((Math.toDegrees(kotlin.math.atan2(dx.toDouble(), (-dz).toDouble())).toFloat()) + 360f) % 360f
+                val delta = kotlin.math.abs(((targetBearing - userAzimuthDeg + 540f) % 360f) - 180f)
+                if (delta > 80f && state.useCompassCameraSync) return
+            }
+        }
         val stepDist = step.distanceMeters.coerceAtLeast(1).toFloat()
         val newWalked = state.arWalkedMetersInStep + deltaMeters
         if (newWalked >= stepDist && state.currentStepIndex < state.activeHall.steps.lastIndex) {

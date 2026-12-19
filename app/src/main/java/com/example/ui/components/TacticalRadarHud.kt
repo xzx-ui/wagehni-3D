@@ -56,6 +56,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.model.CampusBuilding
 import com.example.model.CampusHall
+import com.example.model.Vec3
 import com.example.sensors.CompassTelemetry
 import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.NeonEmerald
@@ -78,7 +79,9 @@ fun MiniRadarWidget(
     modifier: Modifier = Modifier,
     startBuildingId: Int = 1,
     currentStepIndex: Int = 0,
-    stepProgressFraction: Float = 0f
+    stepProgressFraction: Float = 0f,
+    routeWaypoints: List<Vec3> = emptyList(),
+    userWorldPos: Vec3? = null
 ) {
     val infiniteTransition = rememberInfiniteTransition(label = "mini_radar")
     val sweepAngle by infiniteTransition.animateFloat(
@@ -156,72 +159,76 @@ fun MiniRadarWidget(
                     )
                 }
 
-                fun blipOffset(b: CampusBuilding): Offset {
-                    val relRad = Math.toRadians((b.radarAngleDeg - compass.azimuthDegrees - 90f).toDouble())
-                    val dist = radius * 0.75f * b.radarDistanceRatio
-                    return Offset(
-                        x = center.x + (cos(relRad) * dist).toFloat(),
-                        y = center.y + (sin(relRad) * dist).toFloat()
-                    )
+                // Real campus metric projection (Filament X in [-32..+32], Z in [-64..+64]) rotated by compass azimuth
+                fun projectWorld(wx: Float, wz: Float): Offset {
+                    val nx = (wx / 66f) * (radius * 1.48f)
+                    val nz = (wz / 66f) * (radius * 0.86f)
+                    val rad = Math.toRadians((-compass.azimuthDegrees).toDouble())
+                    val cosA = cos(rad).toFloat()
+                    val sinA = sin(rad).toFloat()
+                    val rx = nx * cosA - nz * sinA
+                    val rz = nx * sinA + nz * cosA
+                    return Offset(center.x + rx, center.y + rz)
                 }
 
-                // Building Blips rotated relative to user azimuth
+                // Building Blips projected from real campus layout coordinates (gridX/gridZ scaled to metric campus)
                 buildings.forEach { b ->
-                    val pt = blipOffset(b)
+                    val wx = b.gridX * 35f
+                    val wz = b.gridZ * 66f
+                    val pt = projectWorld(wx, wz)
                     drawCircle(
-                        color = b.tacticalColor,
+                        color = b.tacticalColor.copy(alpha = 0.85f),
                         radius = when (b.id) {
-                            activeHall.buildingId, startBuildingId -> 3.6f
-                            else -> 2.3f
+                            activeHall.buildingId, startBuildingId -> 3.5f
+                            else -> 2.1f
                         },
                         center = pt
                     )
                 }
 
-                // Live Connected Route Line: Start Building (Cyan) -> Central Plaza / Skybridge -> Destination Building (Emerald)
-                val startBld = buildings.find { it.id == startBuildingId } ?: buildings.first()
-                val destBld = buildings.find { it.id == activeHall.buildingId } ?: startBld
-                val startPt = blipOffset(startBld)
-                val destPt = blipOffset(destBld)
-                val midPt = Offset(
-                    x = (startPt.x + destPt.x) * 0.35f + center.x * 0.30f,
-                    y = (startPt.y + destPt.y) * 0.35f + center.y * 0.30f
-                )
-
+                // TRUE Multi-Segment Dijkstra Route Polyline!
+                val poly = if (routeWaypoints.size >= 2) {
+                    routeWaypoints
+                } else {
+                    val sB = buildings.find { it.id == startBuildingId } ?: buildings.first()
+                    val dB = buildings.find { it.id == activeHall.buildingId } ?: sB
+                    listOf(
+                        Vec3(sB.gridX * 35f, 0f, sB.gridZ * 66f),
+                        Vec3(dB.gridX * 35f, 0f, dB.gridZ * 66f)
+                    )
+                }
                 val routePath = Path().apply {
-                    moveTo(startPt.x, startPt.y)
-                    lineTo(midPt.x, midPt.y)
-                    lineTo(destPt.x, destPt.y)
+                    val p0 = projectWorld(poly.first().x, poly.first().z)
+                    moveTo(p0.x, p0.y)
+                    for (i in 1 until poly.size) {
+                        val pi = projectWorld(poly[i].x, poly[i].z)
+                        lineTo(pi.x, pi.y)
+                    }
                 }
                 drawPath(
                     path = routePath,
-                    color = NeonEmerald.copy(alpha = 0.85f),
-                    style = Stroke(width = 2.2f, cap = StrokeCap.Round)
+                    color = NeonEmerald.copy(alpha = 0.92f),
+                    style = Stroke(width = 2.1f, cap = StrokeCap.Round)
                 )
 
-                // Start Building Blip (Cyan)
-                drawCircle(color = NeonCyan, radius = 3.8f, center = startPt)
-                // Destination Building Blip (Emerald Lock Ring)
-                drawCircle(color = NeonEmerald, radius = 4.6f, center = destPt, style = Stroke(width = 1.6f))
+                val startPt = projectWorld(poly.first().x, poly.first().z)
+                val destPt = projectWorld(poly.last().x, poly.last().z)
+                drawCircle(color = NeonCyan, radius = 3.5f, center = startPt)
+                drawCircle(color = NeonEmerald, radius = 4.4f, center = destPt, style = Stroke(width = 1.5f))
 
-                // Moving White/Gold User Position Dot interpolated along the route line
-                val totalSteps = activeHall.steps.size.coerceAtLeast(1)
-                val tTotal = ((currentStepIndex + stepProgressFraction) / totalSteps).coerceIn(0f, 1f)
-                val userPt = if (tTotal <= 0.5f) {
-                    val segT = tTotal * 2f
-                    Offset(
-                        x = startPt.x + (midPt.x - startPt.x) * segT,
-                        y = startPt.y + (midPt.y - startPt.y) * segT
-                    )
-                } else {
-                    val segT = (tTotal - 0.5f) * 2f
-                    Offset(
-                        x = midPt.x + (destPt.x - midPt.x) * segT,
-                        y = midPt.y + (destPt.y - midPt.y) * segT
-                    )
+                // Real live user world position dot on the Dijkstra polyline!
+                val livePos = userWorldPos ?: run {
+                    val totalSteps = activeHall.steps.size.coerceAtLeast(1)
+                    val tTotal = ((currentStepIndex + stepProgressFraction) / totalSteps).coerceIn(0f, 1f)
+                    val segIdx = ((poly.size - 1) * tTotal).toInt().coerceIn(0, (poly.size - 2).coerceAtLeast(0))
+                    val segLocal = ((poly.size - 1) * tTotal - segIdx).coerceIn(0f, 1f)
+                    val a = poly[segIdx]
+                    val b = poly[(segIdx + 1).coerceAtMost(poly.lastIndex)]
+                    Vec3(a.x + (b.x - a.x) * segLocal, a.y + (b.y - a.y) * segLocal, a.z + (b.z - a.z) * segLocal)
                 }
+                val userPt = projectWorld(livePos.x, livePos.z)
                 drawCircle(color = TacticalGold, radius = 3.4f, center = userPt)
-                drawCircle(color = Color.White, radius = 1.9f, center = userPt)
+                drawCircle(color = Color.White, radius = 1.8f, center = userPt)
             }
         }
 
@@ -261,7 +268,8 @@ fun TacticalRadarDialog(
     onSelectHallAndDrop: (CampusHall) -> Unit,
     onManualAzimuthChange: (Float) -> Unit,
     onResumeHardwareSensor: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    routeWaypoints: List<Vec3> = emptyList()
 ) {
     val infiniteTransition = rememberInfiniteTransition(label = "full_radar")
     val radarSweep by infiniteTransition.animateFloat(
@@ -468,31 +476,49 @@ fun TacticalRadarDialog(
                             drawPath(southPath, color = TacticalGold.copy(alpha = 0.45f))
                         }
 
-                        // Draw Hall & Building Blips
+                        // True metric coordinate projection for ALL 146 halls (no overlapping pixels!) & route polyline
+                        fun mapWorld(wx: Float, wz: Float): Offset {
+                            val sx = (wx / 66f) * (radius * 1.48f)
+                            val sz = (wz / 66f) * (radius * 0.86f)
+                            val rad = Math.toRadians((-compass.azimuthDegrees).toDouble())
+                            val cosA = cos(rad).toFloat()
+                            val sinA = sin(rad).toFloat()
+                            return Offset(center.x + sx * cosA - sz * sinA, center.y + sx * sinA + sz * cosA)
+                        }
+
+                        if (routeWaypoints.size >= 2) {
+                            val rp = Path().apply {
+                                val p0 = mapWorld(routeWaypoints.first().x, routeWaypoints.first().z)
+                                moveTo(p0.x, p0.y)
+                                for (i in 1 until routeWaypoints.size) {
+                                    val pi = mapWorld(routeWaypoints[i].x, routeWaypoints[i].z)
+                                    lineTo(pi.x, pi.y)
+                                }
+                            }
+                            drawPath(rp, color = NeonEmerald.copy(alpha = 0.90f), style = Stroke(width = 3.0f, cap = StrokeCap.Round))
+                        }
+
                         halls.forEach { hall ->
                             val bld = buildings.find { it.id == hall.buildingId }
-                            val distRatio = bld?.radarDistanceRatio ?: 0.55f
-                            val relRad = Math.toRadians((hall.radarAzimuthDeg - compass.azimuthDegrees - 90f).toDouble())
-                            val bx = center.x + (cos(relRad) * radius * distRatio).toFloat()
-                            val by = center.y + (sin(relRad) * radius * distRatio).toFloat()
+                            val pt = mapWorld(hall.worldX, -hall.worldY)
                             val blipColor = bld?.tacticalColor ?: NeonCyan
 
-                            if (hall.code == activeHall.code) {
+                            if (hall.rawNumber == activeHall.rawNumber) {
                                 drawCircle(
                                     color = NeonEmerald.copy(alpha = 0.35f),
                                     radius = pulseRadius,
-                                    center = Offset(bx, by)
+                                    center = pt
                                 )
                                 drawCircle(
                                     color = NeonEmerald,
-                                    radius = 7f,
-                                    center = Offset(bx, by)
+                                    radius = 6.5f,
+                                    center = pt
                                 )
                             } else {
                                 drawCircle(
-                                    color = blipColor,
-                                    radius = 5f,
-                                    center = Offset(bx, by)
+                                    color = if (hall.floorNumber == 0) blipColor.copy(alpha = 0.8f) else blipColor.copy(alpha = 0.55f),
+                                    radius = if (hall.floorNumber == 0) 2.9f else 2.2f,
+                                    center = pt
                                 )
                             }
                         }

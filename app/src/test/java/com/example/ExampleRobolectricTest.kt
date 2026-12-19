@@ -13,7 +13,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36])
+@Config(sdk = [34])
 class ExampleRobolectricTest {
 
     @Test
@@ -57,11 +57,17 @@ class ExampleRobolectricTest {
         assertTrue(routeWc.any { it.instruction.contains("المصعد") })
         assertTrue(routeWc.none { it.instruction.contains("اصعد عبر درج") })
 
-        // Every single hall is reachable from 1229 (Upper South Gallery)
+        // Every single hall is reachable from 1229 (Upper South Gallery) and has valid eye-level 1.70m label anchors
         for (dest in CampusRepository.halls) {
+            val expectedLabelY = if (dest.floorNumber == 0) 1.70f else 6.10f
+            assertEquals("Bad label height for ${dest.rawNumber}", expectedLabelY, dest.labelFilamentY, 0.02f)
             val steps = CampusRouteGraph.buildHallToHallRoute(hall1229, dest, wheelchairOnly = false)
             assertTrue("No route from 1229 to ${dest.rawNumber}", steps.isNotEmpty())
             assertEquals(StepStage.ARRIVAL, steps.last().stage)
+            if (dest.rawNumber != "1229") {
+                val poly = CampusRouteGraph.buildFullRoutePolyline(hall1229, dest, wheelchairOnly = false)
+                assertTrue("Empty 3D polyline for 1229 -> ${dest.rawNumber}", poly.size >= 2)
+            }
         }
     }
 }
